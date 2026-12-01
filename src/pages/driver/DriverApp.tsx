@@ -1,0 +1,1449 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  AlertTriangle,
+  Car,
+  CheckCircle2,
+  Clock,
+  DollarSign,
+  FileCheck2,
+  Globe,
+  HelpCircle,
+  Home,
+  LogOut,
+  MapPin,
+  Megaphone,
+  MessageSquare,
+  Moon,
+  Navigation,
+  Package,
+  Phone,
+  PhoneCall,
+  Power,
+  Send,
+  ShieldAlert,
+  Star,
+  Sun,
+  Upload,
+  User,
+  Wallet,
+  X,
+  XCircle,
+} from 'lucide-react';
+import { useKashGo } from '../../store/KashGoContext';
+import {
+  acceptPassengerFareDirectly,
+  cancelRide,
+  createSupportTicket,
+  registerDriver,
+  sendChatMessage,
+  submitOffer,
+  toggleDriverOnline,
+  topUpDriverWallet,
+  triggerSOS,
+  updateRideStatus,
+} from '../../services/api';
+import { DRIVER_AVATARS, KASHMIR_PLACES } from '../../data/mockData';
+import { CityName, Ride, VehicleType } from '../../types';
+import { CITIES, formatPKR, formatShortDateTime, vehicleLabel } from '../../utils/helpers';
+import { t } from '../../utils/i18n';
+import { KashGoLogo } from '../../components/KashGoLogo';
+import { Avatar } from '../../components/Avatar';
+import { SimulatedMap } from '../../components/SimulatedMap';
+
+type DriverTab = 'home' | 'earnings' | 'support' | 'profile';
+
+interface DriverAppProps {
+  compactDemo?: boolean;
+  startInRegistration?: boolean;
+  onFinishRegistration?: () => void;
+}
+
+export const DriverApp: React.FC<DriverAppProps> = ({
+  compactDemo = false,
+  startInRegistration = false,
+  onFinishRegistration,
+}) => {
+  const { state, setState, session, setSession, toggleDarkMode, toggleLanguage, switchRole } =
+    useKashGo();
+  const lang = session.language;
+
+  const [showRegistration, setShowRegistration] = useState(startInRegistration);
+  useEffect(() => {
+    setShowRegistration(startInRegistration);
+  }, [startInRegistration]);
+
+  const driver =
+    state.drivers.find((d) => d.id === session.driverAuthId) || state.drivers[0];
+
+  const [tab, setTab] = useState<DriverTab>('home');
+  const [skippedRideIds, setSkippedRideIds] = useState<string[]>([]);
+  const [counterPrices, setCounterPrices] = useState<Record<string, string>>({});
+  const [countdownTick, setCountdownTick] = useState(45);
+  const [navActive, setNavActive] = useState(false);
+
+  // Chat & Call & SOS
+  const [showChat, setShowChat] = useState(false);
+  const [chatText, setChatText] = useState('');
+  const [showCall, setShowCall] = useState(false);
+  const [sosMsg, setSosMsg] = useState('');
+
+  // Support ticket
+  const [ticketSubject, setTicketSubject] = useState('');
+  const [ticketMessage, setTicketMessage] = useState('');
+  const [ticketSent, setTicketSent] = useState('');
+
+  // Top Up Wallet modal
+  const [showTopUp, setShowTopUp] = useState(false);
+  const [topUpMethod, setTopUpMethod] = useState<'jazzcash' | 'easypaisa'>('jazzcash');
+  const [topUpAmount, setTopUpAmount] = useState(1000);
+  const [topUpAccount, setTopUpAccount] = useState('0300-5512345');
+  const [topUpSuccessMsg, setTopUpSuccessMsg] = useState('');
+
+  // Registration form state
+  const [regName, setRegName] = useState('');
+  const [regCnic, setRegCnic] = useState('82201-');
+  const [regPhone, setRegPhone] = useState('0345-');
+  const [regCity, setRegCity] = useState<CityName>('Muzaffarabad');
+  const [regVehicleType, setRegVehicleType] = useState<VehicleType>('car');
+  const [regModel, setRegModel] = useState('');
+  const [regPlate, setRegPlate] = useState('MZD-');
+  const [regLicenseFile, setRegLicenseFile] = useState('AJK-License-Front.jpg');
+  const [regVehicleFile, setRegVehicleFile] = useState('SmartCard-Registration.jpg');
+  const [regPhoto, setRegPhoto] = useState(DRIVER_AVATARS[1]);
+
+  // Countdown tick for incoming requests
+  useEffect(() => {
+    const timer = setInterval(() => {
+      setCountdownTick((c) => (c <= 1 ? 45 : c - 1));
+    }, 1000);
+    return () => clearInterval(timer);
+  }, []);
+
+  // Active assigned ride for this driver
+  const activeRide: Ride | undefined = useMemo(
+    () =>
+      state.rides.find(
+        (r) =>
+          r.driverId === driver.id &&
+          ['driver_arriving', 'driver_arrived', 'in_progress'].includes(r.status)
+      ),
+    [state.rides, driver.id]
+  );
+
+  // Incoming searching rides
+  const incomingRequests = useMemo(() => {
+    if (!driver.isOnline || driver.status !== 'Approved' || activeRide) return [];
+    return state.rides.filter(
+      (r) => r.status === 'searching' && !skippedRideIds.includes(r.id)
+    );
+  }, [state.rides, driver.isOnline, driver.status, activeRide, skippedRideIds]);
+
+  const driverRides = useMemo(
+    () => state.rides.filter((r) => r.driverId === driver.id),
+    [state.rides, driver.id]
+  );
+
+  const todayStr = new Date().toDateString();
+  const todayEarnings = useMemo(
+    () =>
+      driverRides
+        .filter(
+          (r) =>
+            r.status === 'completed' &&
+            new Date(r.completedAt || r.createdAt).toDateString() === todayStr
+        )
+        .reduce((acc, r) => acc + r.driverPayout, 0),
+    [driverRides, todayStr]
+  );
+
+  const weekEarnings = useMemo(() => {
+    const weekAgo = Date.now() - 7 * 86400000;
+    return driverRides
+      .filter(
+        (r) =>
+          r.status === 'completed' &&
+          new Date(r.completedAt || r.createdAt).getTime() >= weekAgo
+      )
+      .reduce((acc, r) => acc + r.driverPayout, 0);
+  }, [driverRides]);
+
+  const visibleAnnouncements = useMemo(
+    () => state.announcements.filter((a) => a.target === 'all' || a.target === 'drivers'),
+    [state.announcements]
+  );
+
+  const driverTickets = useMemo(
+    () => state.tickets.filter((tk) => tk.senderId === driver.id),
+    [state.tickets, driver.id]
+  );
+
+  const driverWalletTx = useMemo(
+    () => state.walletTransactions.filter((w) => w.driverId === driver.id),
+    [state.walletTransactions, driver.id]
+  );
+
+  const isWalletBlocked = driver.walletBalance < state.pricing.minWalletBalance;
+
+  const handleRegisterSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    const created = registerDriver(setState, {
+      name: regName.trim() || 'New Driver',
+      cnic: regCnic.trim(),
+      phone: regPhone.trim(),
+      city: regCity,
+      vehicleType: regVehicleType,
+      vehicleModel: regModel.trim() || 'Suzuki Alto',
+      plateNumber: regPlate.trim() || 'MZD-9901',
+      licenseDoc: regLicenseFile,
+      vehicleDoc: regVehicleFile,
+      photo: regPhoto,
+    });
+    setSession((s) => ({ ...s, driverAuthId: created.id, activeRole: 'driver' }));
+    setShowRegistration(false);
+    onFinishRegistration?.();
+  };
+
+  const handleSendChat = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!activeRide || !chatText.trim()) return;
+    sendChatMessage(setState, activeRide.id, 'driver', driver.name, chatText.trim());
+    setChatText('');
+  };
+
+  const handleDriverSOS = () => {
+    if (!activeRide) return;
+    const sosId = triggerSOS(setState, {
+      rideId: activeRide.id,
+      triggeredBy: 'driver',
+      passengerName: activeRide.passengerName,
+      passengerPhone: activeRide.passengerPhone,
+      driverName: driver.name,
+      driverPhone: driver.phone,
+      city: activeRide.city,
+      locationLabel: `${activeRide.pickup.name} → ${activeRide.dropoff.name}`,
+      x: driver.x,
+      y: driver.y,
+    });
+    setSosMsg(`SOS ${sosId} alerted Admin Safety Team!`);
+    setTimeout(() => setSosMsg(''), 4000);
+  };
+
+  const handleSupportSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!ticketSubject.trim() || !ticketMessage.trim()) return;
+    createSupportTicket(setState, {
+      senderRole: 'driver',
+      senderId: driver.id,
+      senderName: driver.name,
+      senderPhone: driver.phone,
+      subject: ticketSubject.trim(),
+      message: ticketMessage.trim(),
+    });
+    setTicketSubject('');
+    setTicketMessage('');
+    setTicketSent('Ticket sent to KashGo Admin.');
+    setTimeout(() => setTicketSent(''), 3500);
+  };
+
+  return (
+    <div
+      className={
+        compactDemo
+          ? 'h-full flex flex-col bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 overflow-hidden'
+          : 'min-h-screen bg-slate-100 dark:bg-slate-950 flex justify-center sm:py-4'
+      }
+    >
+      <div
+        className={
+          compactDemo
+            ? 'h-full flex flex-col w-full bg-white dark:bg-slate-900 relative overflow-hidden'
+            : 'w-full max-w-[420px] min-h-screen sm:min-h-[820px] sm:max-h-[880px] sm:rounded-3xl bg-white dark:bg-slate-900 sm:border border-slate-200 dark:border-slate-800 shadow-lg flex flex-col relative overflow-hidden'
+        }
+      >
+        {/* Top Bar */}
+        <header className="h-14 px-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between bg-white/95 dark:bg-slate-900/95 shrink-0 z-20">
+          <div className="flex items-center gap-2">
+            <KashGoLogo size="sm" />
+            <span className="text-[11px] font-bold text-[#16A34A]">{t('driver', lang)}</span>
+          </div>
+
+          <div className="flex items-center gap-1.5">
+            {!showRegistration && (
+              <button
+                type="button"
+                disabled={driver.status !== 'Approved'}
+                onClick={() => {
+                  if (!driver.isOnline && isWalletBlocked) {
+                    setShowTopUp(true);
+                    return;
+                  }
+                  toggleDriverOnline(setState, driver.id);
+                }}
+                className={`h-8 px-3 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
+                  driver.status !== 'Approved'
+                    ? 'bg-slate-100 dark:bg-slate-800 text-slate-400 cursor-not-allowed'
+                    : !driver.isOnline && isWalletBlocked
+                    ? 'bg-red-100 dark:bg-red-950 text-red-700 dark:text-red-300 border border-red-300 dark:border-red-800'
+                    : driver.isOnline
+                    ? 'bg-[#16A34A] text-white'
+                    : 'bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-200'
+                }`}
+              >
+                <Power className="w-3.5 h-3.5" />
+                <span>
+                  {!driver.isOnline && isWalletBlocked
+                    ? 'Top Up Needed'
+                    : driver.isOnline
+                    ? t('online', lang)
+                    : t('offline', lang)}
+                </span>
+              </button>
+            )}
+            {!compactDemo && (
+              <>
+                <button
+                  type="button"
+                  onClick={toggleDarkMode}
+                  aria-label="Toggle Light or Dark mode"
+                  title={session.darkMode ? t('lightMode', lang) : t('darkMode', lang)}
+                  className="w-8 h-8 rounded-lg border border-slate-200 dark:border-slate-700 flex items-center justify-center text-slate-600 dark:text-slate-300 hover:border-[#16A34A] cursor-pointer shrink-0"
+                >
+                  {session.darkMode ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => switchRole(null, false)}
+                  className="h-8 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 text-[11px] font-semibold hover:border-[#16A34A] cursor-pointer whitespace-nowrap"
+                >
+                  {t('switchRole', lang)}
+                </button>
+              </>
+            )}
+          </div>
+        </header>
+
+        {/* Registration Screen OR Main Driver Flow */}
+        {showRegistration ? (
+          <main className="flex-1 overflow-y-auto p-4 space-y-4">
+            <div className="flex items-center justify-between">
+              <h2 className="text-lg font-bold">Driver Registration</h2>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowRegistration(false);
+                  onFinishRegistration?.();
+                }}
+                className="text-xs font-semibold text-slate-500 hover:text-slate-900 cursor-pointer"
+              >
+                Cancel
+              </button>
+            </div>
+
+            <form onSubmit={handleRegisterSubmit} className="space-y-3">
+              {/* Profile photo pick */}
+              <div className="space-y-1.5">
+                <label className="text-xs font-medium text-slate-600 dark:text-slate-400">
+                  Profile Photo
+                </label>
+                <div className="flex items-center gap-2">
+                  {DRIVER_AVATARS.map((url, idx) => (
+                    <button
+                      key={url}
+                      type="button"
+                      onClick={() => setRegPhoto(url)}
+                      className={`rounded-full p-0.5 border-2 cursor-pointer ${
+                        regPhoto === url ? 'border-[#16A34A]' : 'border-transparent'
+                      }`}
+                    >
+                      <Avatar src={url} name={`Driver ${idx + 1}`} size="sm" />
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <input
+                type="text"
+                value={regName}
+                onChange={(e) => setRegName(e.target.value)}
+                placeholder="Full Name (e.g. Raja Adeel)"
+                className="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+                required
+              />
+              <input
+                type="text"
+                value={regCnic}
+                onChange={(e) => setRegCnic(e.target.value)}
+                placeholder="CNIC (e.g. 82201-1234567-1)"
+                className="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-mono-nums"
+                required
+              />
+              <input
+                type="tel"
+                value={regPhone}
+                onChange={(e) => setRegPhone(e.target.value)}
+                placeholder="Phone (e.g. 0345-5123456)"
+                className="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-mono-nums"
+                required
+              />
+
+              <div className="grid grid-cols-2 gap-2">
+                <select
+                  value={regCity}
+                  onChange={(e) => setRegCity(e.target.value as CityName)}
+                  className="h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+                >
+                  {CITIES.map((c) => (
+                    <option key={c} value={c}>
+                      {c}
+                    </option>
+                  ))}
+                </select>
+                <select
+                  value={regVehicleType}
+                  onChange={(e) => setRegVehicleType(e.target.value as VehicleType)}
+                  className="h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+                >
+                  <option value="bike">Bike</option>
+                  <option value="rickshaw">Rickshaw</option>
+                  <option value="car">Car</option>
+                  <option value="ac_car">AC Car</option>
+                </select>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2">
+                <input
+                  type="text"
+                  value={regModel}
+                  onChange={(e) => setRegModel(e.target.value)}
+                  placeholder="Vehicle Model (Alto VXR)"
+                  className="h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+                  required
+                />
+                <input
+                  type="text"
+                  value={regPlate}
+                  onChange={(e) => setRegPlate(e.target.value)}
+                  placeholder="Number Plate (MZD-4812)"
+                  className="h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-mono-nums uppercase"
+                  required
+                />
+              </div>
+
+              {/* Document Upload UI */}
+              <div className="grid grid-cols-2 gap-2">
+                <label className="p-3 rounded-xl border border-dashed border-slate-300 dark:border-slate-700 text-center space-y-1 cursor-pointer hover:border-[#16A34A]">
+                  <Upload className="w-4 h-4 mx-auto text-[#16A34A]" />
+                  <div className="text-[11px] font-semibold">Driving License</div>
+                  <div className="text-[10px] text-slate-400 truncate">{regLicenseFile}</div>
+                  <input
+                    type="file"
+                    className="hidden"
+                    onChange={(e) =>
+                      setRegLicenseFile(e.target.files?.[0]?.name || 'AJK-License.jpg')
+                    }
+                  />
+                </label>
+                <label className="p-3 rounded-xl border border-dashed border-slate-300 dark:border-slate-700 text-center space-y-1 cursor-pointer hover:border-[#16A34A]">
+                  <Upload className="w-4 h-4 mx-auto text-[#16A34A]" />
+                  <div className="text-[11px] font-semibold">Vehicle Docs</div>
+                  <div className="text-[10px] text-slate-400 truncate">{regVehicleFile}</div>
+                  <input
+                    type="file"
+                    className="hidden"
+                    onChange={(e) =>
+                      setRegVehicleFile(e.target.files?.[0]?.name || 'Vehicle-Reg.jpg')
+                    }
+                  />
+                </label>
+              </div>
+
+              <button
+                type="submit"
+                className="w-full min-h-[46px] rounded-xl bg-[#16A34A] hover:bg-green-700 text-white font-bold text-sm cursor-pointer"
+              >
+                Submit Application for Approval
+              </button>
+            </form>
+          </main>
+        ) : (
+          <>
+            <main className="flex-1 overflow-y-auto p-4 pb-20 space-y-4">
+              {/* TAB 1: Home / Requests */}
+              {tab === 'home' && (
+                <>
+                  {/* Driver switcher bar for easy prototype testing */}
+                  <div className="flex items-center justify-between gap-2 text-xs">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <Avatar src={driver.photo} name={driver.name} size="sm" />
+                      <div className="min-w-0">
+                        <div className="font-bold truncate">{driver.name}</div>
+                        <div className="text-[11px] text-slate-500 truncate">
+                          {driver.vehicleModel} · {driver.plateNumber}
+                        </div>
+                      </div>
+                    </div>
+                    <select
+                      value={driver.id}
+                      onChange={(e) =>
+                        setSession((s) => ({ ...s, driverAuthId: e.target.value }))
+                      }
+                      aria-label="Switch test driver"
+                      className="h-8 max-w-[130px] px-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-[11px]"
+                    >
+                      {state.drivers.map((d) => (
+                        <option key={d.id} value={d.id}>
+                          {d.name} ({d.status})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  {/* Announcements */}
+                  {visibleAnnouncements.length > 0 && (
+                    <div className="p-3 rounded-xl bg-green-50 dark:bg-green-950/40 border border-green-200 dark:border-green-900 flex items-start gap-2">
+                      <Megaphone className="w-4 h-4 text-[#16A34A] shrink-0 mt-0.5" />
+                      <div className="text-xs">
+                        <p className="font-semibold">{visibleAnnouncements[0].title}</p>
+                        <p className="text-slate-600 dark:text-slate-300 text-[11px]">
+                          {visibleAnnouncements[0].message}
+                        </p>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Approval Gate Banner */}
+                  {driver.status !== 'Approved' && (
+                    <div
+                      className={`p-4 rounded-2xl border space-y-2 ${
+                        driver.status === 'Pending'
+                          ? 'bg-amber-50 dark:bg-amber-950/30 border-amber-200 dark:border-amber-800'
+                          : 'bg-red-50 dark:bg-red-950/30 border-red-200 dark:border-red-800'
+                      }`}
+                    >
+                      <div className="flex items-center gap-2 font-bold text-sm">
+                        {driver.status === 'Pending' ? (
+                          <Clock className="w-4 h-4 text-amber-600" />
+                        ) : (
+                          <XCircle className="w-4 h-4 text-red-600" />
+                        )}
+                        <span>
+                          {driver.status === 'Pending'
+                            ? t('pendingApprovalTitle', lang)
+                            : `Account ${driver.status}`}
+                        </span>
+                      </div>
+                      <p className="text-xs text-slate-600 dark:text-slate-300">
+                        {driver.status === 'Pending'
+                          ? t('pendingApprovalBody', lang)
+                          : driver.rejectionReason || 'Contact KashGo Admin for assistance.'}
+                      </p>
+                    </div>
+                  )}
+
+                  {/* Low/Negative Wallet Balance Block Banner */}
+                  {driver.status === 'Approved' && isWalletBlocked && (
+                    <div className="p-3.5 rounded-2xl bg-red-50 dark:bg-red-950/40 border border-red-300 dark:border-red-800 space-y-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2 text-xs font-bold text-red-700 dark:text-red-300">
+                          <AlertTriangle className="w-4 h-4 shrink-0" />
+                          <span>Wallet Below Minimum Limit ({formatPKR(state.pricing.minWalletBalance)})</span>
+                        </div>
+                        <span className="text-xs font-mono-nums font-extrabold text-red-600">
+                          {formatPKR(driver.walletBalance)}
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-red-700/90 dark:text-red-200/90">
+                        KashGo deducts {state.pricing.commissionPercent}% commission per ride. Top up via JazzCash or Easypaisa to go Online.
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => setShowTopUp(true)}
+                        className="w-full min-h-[38px] rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-bold cursor-pointer"
+                      >
+                        Top up wallet
+                      </button>
+                    </div>
+                  )}
+
+                  {/* Today's Earnings Summary */}
+                  <div className="grid grid-cols-2 gap-2.5">
+                    <div className="p-3 rounded-2xl border border-slate-200 dark:border-slate-800">
+                      <div className="text-[11px] text-slate-500">{t('todayEarnings', lang)}</div>
+                      <div className="text-lg font-extrabold font-mono-nums text-[#16A34A] mt-0.5">
+                        {formatPKR(todayEarnings)}
+                      </div>
+                    </div>
+                    <div className="p-3 rounded-2xl border border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2">
+                      <div>
+                        <div className="text-[11px] text-slate-500">Wallet Balance</div>
+                        <div
+                          className={`text-lg font-extrabold font-mono-nums mt-0.5 ${
+                            driver.walletBalance < state.pricing.minWalletBalance
+                              ? 'text-red-600'
+                              : ''
+                          }`}
+                        >
+                          {formatPKR(driver.walletBalance)}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setShowTopUp(true)}
+                        className="px-2.5 py-1.5 rounded-lg bg-green-50 dark:bg-green-950/60 text-[#16A34A] text-[11px] font-bold hover:bg-green-100 cursor-pointer shrink-0"
+                      >
+                        + Top up
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Map */}
+                  <SimulatedMap
+                    city={driver.city}
+                    drivers={[driver]}
+                    activeRide={activeRide}
+                    places={KASHMIR_PLACES}
+                    heightClass="h-40"
+                  />
+
+                  {/* Active Trip Screen */}
+                  {activeRide ? (
+                    <div className="p-4 rounded-2xl border border-green-300 dark:border-green-800 bg-green-50/40 dark:bg-green-950/20 space-y-3">
+                      <div className="flex items-center justify-between">
+                        <span className="text-xs font-bold text-[#16A34A] inline-flex items-center gap-1.5">
+                          {activeRide.serviceType === 'courier' && <Package className="w-3.5 h-3.5" />}
+                          <span>
+                            {activeRide.serviceType === 'courier'
+                              ? 'Courier Delivery'
+                              : activeRide.serviceType === 'intercity'
+                              ? 'City-to-City Trip'
+                              : 'Active Trip'}{' '}
+                            · {activeRide.id}
+                          </span>
+                        </span>
+                        <span className="text-sm font-extrabold font-mono-nums">
+                          {formatPKR(activeRide.finalFare)}
+                        </span>
+                      </div>
+
+                      <div className="space-y-1 text-xs">
+                        <div className="font-semibold">
+                          {activeRide.serviceType === 'courier' ? 'Sender' : 'Passenger'}:{' '}
+                          {activeRide.passengerName} (★ {activeRide.passengerRating})
+                        </div>
+                        <div className="text-slate-600 dark:text-slate-300">
+                          {activeRide.pickup.name} → {activeRide.dropoff.name} ({activeRide.distanceKm} km)
+                        </div>
+                        {activeRide.serviceType === 'intercity' && activeRide.intercityDetails && (
+                          <div className="text-[11px] font-semibold text-[#16A34A]">
+                            Intercity:{' '}
+                            {activeRide.intercityDetails.rideShareMode === 'shared'
+                              ? `Shared (${activeRide.intercityDetails.seats} seat${activeRide.intercityDetails.seats > 1 ? 's' : ''})`
+                              : 'Private Full Car'}
+                          </div>
+                        )}
+                        {activeRide.serviceType === 'courier' && activeRide.courierDetails && (
+                          <div className="p-2 rounded-lg bg-white/80 dark:bg-slate-900/80 border border-green-200 dark:border-green-900 text-[11px] space-y-0.5">
+                            <div className="font-semibold text-[#16A34A]">
+                              Parcel: {activeRide.courierDetails.parcelType} · {activeRide.courierDetails.packageSize}
+                              {activeRide.courierDetails.fragile ? ' · Fragile' : ''}
+                            </div>
+                            <div className="text-slate-600 dark:text-slate-300">
+                              Receiver: {activeRide.courierDetails.recipientName} ({activeRide.courierDetails.recipientPhone})
+                            </div>
+                          </div>
+                        )}
+                      </div>
+
+                      {/* Navigate simulation */}
+                      <button
+                        type="button"
+                        onClick={() => setNavActive((n) => !n)}
+                        className="w-full min-h-[40px] rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold inline-flex items-center justify-center gap-2 cursor-pointer"
+                      >
+                        <Navigation className="w-4 h-4 text-[#16A34A]" />
+                        <span>{navActive ? 'Hide Turn-by-Turn Navigation' : 'Navigate to Location'}</span>
+                      </button>
+
+                      {navActive && (
+                        <div className="p-2.5 rounded-xl bg-slate-900 text-white text-xs flex items-center justify-between">
+                          <span>Head toward {activeRide.status === 'in_progress' ? activeRide.dropoff.name : activeRide.pickup.name}</span>
+                          <span className="font-mono-nums text-green-400">{activeRide.distanceKm} km</span>
+                        </div>
+                      )}
+
+                      {/* Call / Chat / SOS */}
+                      <div className="grid grid-cols-3 gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setShowCall(true)}
+                          className="min-h-[42px] rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold inline-flex items-center justify-center gap-1 cursor-pointer"
+                        >
+                          <Phone className="w-3.5 h-3.5 text-[#16A34A]" />
+                          <span>{t('call', lang)}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setShowChat(true)}
+                          className="min-h-[42px] rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold inline-flex items-center justify-center gap-1 cursor-pointer"
+                        >
+                          <MessageSquare className="w-3.5 h-3.5 text-[#16A34A]" />
+                          <span>
+                            {t('chat', lang)} ({activeRide.chatMessages.length})
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={handleDriverSOS}
+                          className="min-h-[42px] rounded-xl bg-red-600 text-white text-xs font-bold inline-flex items-center justify-center gap-1 cursor-pointer"
+                        >
+                          <ShieldAlert className="w-3.5 h-3.5" />
+                          <span>{t('sos', lang)}</span>
+                        </button>
+                      </div>
+
+                      {sosMsg && (
+                        <div className="p-2 rounded-lg bg-red-100 text-red-700 text-xs font-semibold">
+                          {sosMsg}
+                        </div>
+                      )}
+
+                      {/* Trip Progression CTA */}
+                      <div className="grid grid-cols-3 gap-2 pt-1">
+                        {activeRide.status === 'driver_arriving' && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              updateRideStatus(setState, activeRide.id, 'driver_arrived', driver.name)
+                            }
+                            className="col-span-2 min-h-[46px] rounded-xl bg-[#16A34A] hover:bg-green-700 text-white font-bold text-xs cursor-pointer"
+                          >
+                            {t('arrived', lang)}
+                          </button>
+                        )}
+                        {activeRide.status === 'driver_arrived' && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              updateRideStatus(setState, activeRide.id, 'in_progress', driver.name)
+                            }
+                            className="col-span-2 min-h-[46px] rounded-xl bg-[#16A34A] hover:bg-green-700 text-white font-bold text-xs cursor-pointer"
+                          >
+                            {t('startRide', lang)}
+                          </button>
+                        )}
+                        {activeRide.status === 'in_progress' && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              updateRideStatus(setState, activeRide.id, 'completed', driver.name)
+                            }
+                            className="col-span-2 min-h-[46px] rounded-xl bg-[#16A34A] hover:bg-green-700 text-white font-bold text-xs cursor-pointer"
+                          >
+                            {t('completeRide', lang)}
+                          </button>
+                        )}
+
+                        <button
+                          type="button"
+                          onClick={() =>
+                            cancelRide(
+                              setState,
+                              activeRide.id,
+                              'Driver cancelled trip',
+                              'driver',
+                              driver.name
+                            )
+                          }
+                          className="min-h-[46px] rounded-xl border border-red-200 dark:border-red-900 text-red-600 text-xs font-semibold cursor-pointer"
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    /* Incoming Ride Requests Feed */
+                    <div className="space-y-3">
+                      <div className="flex items-center justify-between">
+                        <h3 className="text-sm font-bold">
+                          Incoming Ride Requests ({incomingRequests.length})
+                        </h3>
+                        {driver.isOnline && (
+                          <span className="text-[11px] font-mono-nums text-slate-500">
+                            Timer {countdownTick}s
+                          </span>
+                        )}
+                      </div>
+
+                      {!driver.isOnline ? (
+                        <div className="p-6 text-center rounded-2xl border border-dashed border-slate-200 dark:border-slate-800 space-y-2.5">
+                          <p className="text-xs text-slate-500">
+                            {driver.status !== 'Approved'
+                              ? 'Waiting for Admin approval before going online.'
+                              : isWalletBlocked
+                              ? `Cannot go online while wallet (${formatPKR(
+                                  driver.walletBalance
+                                )}) is below ${formatPKR(state.pricing.minWalletBalance)}.`
+                              : 'You are currently Offline. Tap Online above to receive ride requests.'}
+                          </p>
+                          {driver.status === 'Approved' && isWalletBlocked ? (
+                            <button
+                              type="button"
+                              onClick={() => setShowTopUp(true)}
+                              className="px-4 py-2 rounded-xl bg-[#16A34A] text-white text-xs font-bold cursor-pointer"
+                            >
+                              Top up wallet
+                            </button>
+                          ) : (
+                            driver.status === 'Approved' && (
+                              <button
+                                type="button"
+                                onClick={() => toggleDriverOnline(setState, driver.id)}
+                                className="px-4 py-2 rounded-xl bg-[#16A34A] text-white text-xs font-bold cursor-pointer"
+                              >
+                                {t('goOnline', lang)}
+                              </button>
+                            )
+                          )}
+                        </div>
+                      ) : incomingRequests.length === 0 ? (
+                        <div className="p-6 text-center rounded-2xl border border-dashed border-slate-200 dark:border-slate-800 text-xs text-slate-500">
+                          No active passenger requests right now. Request a ride from Passenger or
+                          use Admin Simulate!
+                        </div>
+                      ) : (
+                        incomingRequests.map((req) => {
+                          const alreadyCountered = req.offers.find(
+                            (o) => o.driverId === driver.id
+                          );
+                          const customPrice =
+                            counterPrices[req.id] ?? String(req.offeredFare + 40);
+                          return (
+                            <div
+                              key={req.id}
+                              className="p-3.5 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 space-y-3"
+                            >
+                              <div className="flex items-center justify-between">
+                                <div>
+                                  <div className="text-xs font-bold inline-flex items-center gap-1.5">
+                                    {req.serviceType === 'courier' && (
+                                      <span className="px-1.5 py-0.5 rounded bg-amber-100 dark:bg-amber-950 text-amber-700 dark:text-amber-300 text-[10px] font-extrabold inline-flex items-center gap-1">
+                                        <Package className="w-3 h-3" />
+                                        COURIER
+                                      </span>
+                                    )}
+                                    {req.serviceType === 'intercity' && (
+                                      <span className="px-1.5 py-0.5 rounded bg-blue-100 dark:bg-blue-950 text-blue-700 dark:text-blue-300 text-[10px] font-extrabold">
+                                        CITY-TO-CITY
+                                      </span>
+                                    )}
+                                    <span>
+                                      {req.passengerName} · ★ {req.passengerRating}
+                                    </span>
+                                  </div>
+                                  <div className="text-[11px] text-slate-500 mt-0.5">
+                                    {req.city} · {vehicleLabel(req.vehicleType, lang)} ·{' '}
+                                    {req.distanceKm} km
+                                  </div>
+                                </div>
+                                <div className="text-right">
+                                  <div className="text-lg font-extrabold font-mono-nums text-[#16A34A]">
+                                    {formatPKR(req.offeredFare)}
+                                  </div>
+                                  <div className="text-[10px] text-slate-400">
+                                    {req.serviceType === 'courier' ? 'Delivery Offer' : 'Passenger Offer'}
+                                  </div>
+                                </div>
+                              </div>
+
+                              <div className="text-xs space-y-1 p-2.5 rounded-xl bg-slate-50 dark:bg-slate-950">
+                                <div>
+                                  <span className="text-slate-400">From:</span>{' '}
+                                  <strong>{req.pickup.name}</strong>
+                                </div>
+                                <div>
+                                  <span className="text-slate-400">To:</span>{' '}
+                                  <strong>{req.dropoff.name}</strong>
+                                </div>
+                                {req.serviceType === 'courier' && req.courierDetails && (
+                                  <div className="pt-1 border-t border-slate-200 dark:border-slate-800 text-[11px] text-slate-600 dark:text-slate-300">
+                                    <strong>Parcel:</strong> {req.courierDetails.parcelType} ({req.courierDetails.packageSize}
+                                    {req.courierDetails.fragile ? ', Fragile' : ''}) ·{' '}
+                                    <strong>Receiver:</strong> {req.courierDetails.recipientName}
+                                  </div>
+                                )}
+                              </div>
+
+                              {alreadyCountered && (
+                                <p className="text-[11px] font-semibold text-[#16A34A]">
+                                  Your offer sent: {formatPKR(alreadyCountered.offeredFare)} (waiting
+                                  for passenger)
+                                </p>
+                              )}
+
+                              <div className="grid grid-cols-2 gap-2">
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    acceptPassengerFareDirectly(setState, req.id, driver)
+                                  }
+                                  className="min-h-[42px] rounded-xl bg-[#16A34A] hover:bg-green-700 text-white text-xs font-bold cursor-pointer"
+                                >
+                                  {t('acceptOffer', lang)} ({formatPKR(req.offeredFare)})
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setSkippedRideIds((ids) => [...ids, req.id])
+                                  }
+                                  className="min-h-[42px] rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold cursor-pointer"
+                                >
+                                  {t('skip', lang)}
+                                </button>
+                              </div>
+
+                              {/* Counter offer bar */}
+                              <div className="flex items-center gap-2">
+                                <input
+                                  type="number"
+                                  value={customPrice}
+                                  onChange={(e) =>
+                                    setCounterPrices((prev) => ({
+                                      ...prev,
+                                      [req.id]: e.target.value,
+                                    }))
+                                  }
+                                  className="flex-1 h-9 px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-mono-nums"
+                                />
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    submitOffer(
+                                      setState,
+                                      req.id,
+                                      driver,
+                                      Number(customPrice) || req.offeredFare + 30,
+                                      3
+                                    )
+                                  }
+                                  className="h-9 px-3 rounded-lg bg-slate-900 dark:bg-white text-white dark:text-slate-900 text-xs font-bold whitespace-nowrap cursor-pointer"
+                                >
+                                  {t('counterOffer', lang)}
+                                </button>
+                              </div>
+                            </div>
+                          );
+                        })
+                      )}
+                    </div>
+                  )}
+                </>
+              )}
+
+              {/* TAB 2: Earnings */}
+              {tab === 'earnings' && (
+                <div className="space-y-4">
+                  <div className="flex items-center justify-between">
+                    <h2 className="text-base font-bold">{t('earnings', lang)}</h2>
+                    <button
+                      type="button"
+                      onClick={() => setShowTopUp(true)}
+                      className="px-3 py-1.5 rounded-xl bg-[#16A34A] text-white text-xs font-bold cursor-pointer"
+                    >
+                      Top up wallet
+                    </button>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2.5">
+                    <div className="p-3 rounded-2xl border border-slate-200 dark:border-slate-800">
+                      <div className="text-[11px] text-slate-500">Today</div>
+                      <div className="text-lg font-extrabold font-mono-nums text-[#16A34A]">
+                        {formatPKR(todayEarnings)}
+                      </div>
+                    </div>
+                    <div className="p-3 rounded-2xl border border-slate-200 dark:border-slate-800">
+                      <div className="text-[11px] text-slate-500">This Week</div>
+                      <div className="text-lg font-extrabold font-mono-nums">
+                        {formatPKR(weekEarnings)}
+                      </div>
+                    </div>
+                    <div className="p-3 rounded-2xl border border-slate-200 dark:border-slate-800">
+                      <div className="text-[11px] text-slate-500">Total Earned</div>
+                      <div className="text-lg font-extrabold font-mono-nums">
+                        {formatPKR(driver.totalEarnings)}
+                      </div>
+                    </div>
+                    <div className="p-3 rounded-2xl border border-slate-200 dark:border-slate-800">
+                      <div className="text-[11px] text-slate-500">
+                        Wallet (Fee {state.pricing.commissionPercent}%)
+                      </div>
+                      <div
+                        className={`text-lg font-extrabold font-mono-nums ${
+                          isWalletBlocked ? 'text-red-600' : 'text-[#16A34A]'
+                        }`}
+                      >
+                        {formatPKR(driver.walletBalance)}
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Wallet Transactions Ledger */}
+                  <div className="space-y-2">
+                    <h3 className="text-xs font-bold text-slate-500">Wallet Commission & Top-ups</h3>
+                    {driverWalletTx.length === 0 ? (
+                      <p className="text-xs text-slate-400">No wallet transactions yet.</p>
+                    ) : (
+                      driverWalletTx.slice(0, 8).map((tx) => (
+                        <div
+                          key={tx.id}
+                          className="p-3 rounded-xl border border-slate-200 dark:border-slate-800 text-xs flex items-center justify-between gap-2"
+                        >
+                          <div className="min-w-0">
+                            <div className="font-semibold truncate">{tx.note}</div>
+                            <div className="text-[10px] text-slate-400">
+                              {formatShortDateTime(tx.createdAt)} · Bal: {formatPKR(tx.balanceAfter)}
+                            </div>
+                          </div>
+                          <span
+                            className={`font-mono-nums font-bold shrink-0 ${
+                              tx.amount >= 0 ? 'text-[#16A34A]' : 'text-red-600'
+                            }`}
+                          >
+                            {tx.amount >= 0 ? `+${formatPKR(tx.amount)}` : formatPKR(tx.amount)}
+                          </span>
+                        </div>
+                      ))
+                    )}
+                  </div>
+
+                  <div className="space-y-2">
+                    <h3 className="text-xs font-bold text-slate-500">Completed Trips</h3>
+                    {driverRides.filter((r) => r.status === 'completed').length === 0 ? (
+                      <p className="text-xs text-slate-400">No completed trips yet.</p>
+                    ) : (
+                      driverRides
+                        .filter((r) => r.status === 'completed')
+                        .map((r) => (
+                          <div
+                            key={r.id}
+                            className="p-3 rounded-xl border border-slate-200 dark:border-slate-800 text-xs space-y-1"
+                          >
+                            <div className="flex items-center justify-between font-bold">
+                              <span>
+                                {r.pickup.name} → {r.dropoff.name}
+                              </span>
+                              <span className="font-mono-nums text-[#16A34A]">
+                                {formatPKR(r.finalFare)} cash
+                              </span>
+                            </div>
+                            <div className="flex items-center justify-between text-[11px] text-slate-500 font-mono-nums">
+                              <span>
+                                Commission deducted: -{formatPKR(r.commissionAmount)}
+                              </span>
+                              <span>Net: {formatPKR(r.driverPayout)}</span>
+                            </div>
+                          </div>
+                        ))
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {/* TAB 3: Support */}
+              {tab === 'support' && (
+                <div className="space-y-4">
+                  <h2 className="text-base font-bold">{t('support', lang)}</h2>
+                  <form
+                    onSubmit={handleSupportSubmit}
+                    className="p-3.5 rounded-2xl border border-slate-200 dark:border-slate-800 space-y-3"
+                  >
+                    <input
+                      value={ticketSubject}
+                      onChange={(e) => setTicketSubject(e.target.value)}
+                      placeholder="Subject (e.g. Wallet payout / Passenger issue)"
+                      className="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+                      required
+                    />
+                    <textarea
+                      value={ticketMessage}
+                      onChange={(e) => setTicketMessage(e.target.value)}
+                      placeholder="Describe your issue..."
+                      rows={3}
+                      className="w-full p-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+                      required
+                    />
+                    {ticketSent && (
+                      <p className="text-xs font-semibold text-[#16A34A]">{ticketSent}</p>
+                    )}
+                    <button
+                      type="submit"
+                      className="w-full min-h-[44px] rounded-xl bg-[#16A34A] text-white text-xs font-bold cursor-pointer"
+                    >
+                      Submit to Admin Support
+                    </button>
+                  </form>
+
+                  <div className="space-y-2">
+                    {driverTickets.map((tk) => (
+                      <div
+                        key={tk.id}
+                        className="p-3 rounded-xl border border-slate-200 dark:border-slate-800 text-xs space-y-1"
+                      >
+                        <div className="flex justify-between font-bold">
+                          <span>{tk.subject}</span>
+                          <span className="text-[#16A34A]">{tk.status}</span>
+                        </div>
+                        <p className="text-slate-500">{tk.message}</p>
+                        {tk.adminReply && (
+                          <div className="p-2 rounded-lg bg-green-50 dark:bg-green-950/30 text-green-800 dark:text-green-200">
+                            <strong>Admin:</strong> {tk.adminReply}
+                          </div>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {/* TAB 4: Profile */}
+              {tab === 'profile' && (
+                <div className="space-y-4">
+                  <div className="p-4 rounded-2xl border border-slate-200 dark:border-slate-800 flex items-center gap-3">
+                    <Avatar src={driver.photo} name={driver.name} size="lg" />
+                    <div>
+                      <h2 className="text-base font-bold">{driver.name}</h2>
+                      <p className="text-xs text-slate-500 font-mono-nums">{driver.phone}</p>
+                      <p className="text-xs font-semibold mt-0.5">
+                        ★ {driver.rating} · {driver.totalTrips} trips ·{' '}
+                        <span
+                          className={
+                            driver.status === 'Approved'
+                              ? 'text-[#16A34A]'
+                              : driver.status === 'Pending'
+                              ? 'text-amber-600'
+                              : 'text-red-600'
+                          }
+                        >
+                          {driver.status}
+                        </span>
+                      </p>
+                    </div>
+                  </div>
+
+                  {/* Documents Status */}
+                  <div className="p-4 rounded-2xl border border-slate-200 dark:border-slate-800 space-y-2 text-xs">
+                    <h3 className="font-bold text-slate-500">Verification & Documents</h3>
+                    <div className="flex justify-between">
+                      <span>CNIC</span>
+                      <span className="font-mono-nums font-semibold">{driver.cnic}</span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span>Driving License</span>
+                      <span className="font-mono-nums text-[#16A34A] inline-flex items-center gap-1">
+                        <FileCheck2 className="w-3.5 h-3.5" />
+                        {driver.licenseDoc}
+                      </span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span>Vehicle Registration</span>
+                      <span className="font-mono-nums text-[#16A34A] inline-flex items-center gap-1">
+                        <FileCheck2 className="w-3.5 h-3.5" />
+                        {driver.vehicleDoc}
+                      </span>
+                    </div>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => setShowRegistration(true)}
+                    className="w-full min-h-[42px] rounded-xl border border-dashed border-[#16A34A] text-[#16A34A] text-xs font-bold cursor-pointer"
+                  >
+                    + Register Another Driver Account
+                  </button>
+
+                  {/* Preferences */}
+                  <div className="p-4 rounded-2xl border border-slate-200 dark:border-slate-800 space-y-2.5">
+                    <button
+                      type="button"
+                      onClick={toggleLanguage}
+                      className="w-full min-h-[40px] flex items-center justify-between text-sm font-medium cursor-pointer"
+                    >
+                      <span className="inline-flex items-center gap-2">
+                        <Globe className="w-4 h-4 text-[#16A34A]" />
+                        <span>{t('language', lang)}</span>
+                      </span>
+                      <span className="text-xs font-bold text-[#16A34A]">
+                        {lang === 'en' ? 'English → اردو' : 'اردو → English'}
+                      </span>
+                    </button>
+                    <div className="border-t border-slate-100 dark:border-slate-800" />
+                    <button
+                      type="button"
+                      onClick={toggleDarkMode}
+                      className="w-full min-h-[40px] flex items-center justify-between text-sm font-medium cursor-pointer"
+                    >
+                      <span className="inline-flex items-center gap-2">
+                        {session.darkMode ? (
+                          <Sun className="w-4 h-4 text-[#16A34A]" />
+                        ) : (
+                          <Moon className="w-4 h-4 text-[#16A34A]" />
+                        )}
+                        <span>{session.darkMode ? t('lightMode', lang) : t('darkMode', lang)}</span>
+                      </span>
+                      <span className="text-xs text-slate-500">
+                        {session.darkMode ? 'On' : 'Off'}
+                      </span>
+                    </button>
+                  </div>
+
+                  {!compactDemo && (
+                    <div className="grid grid-cols-2 gap-2.5">
+                      <button
+                        type="button"
+                        onClick={() => switchRole('passenger', false)}
+                        className="min-h-[44px] rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold cursor-pointer"
+                      >
+                        Switch to Passenger
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setSession((s) => ({ ...s, activeRole: null, isDemoMode: false }))
+                        }
+                        className="min-h-[44px] rounded-xl border border-red-200 dark:border-red-900 text-red-600 text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                      >
+                        <LogOut className="w-3.5 h-3.5" />
+                        <span>{t('logout', lang)}</span>
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
+            </main>
+
+            {/* Bottom Tab Bar */}
+            <nav className="h-16 border-t border-slate-200 dark:border-slate-800 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md grid grid-cols-4 items-center shrink-0 z-20">
+              {(
+                [
+                  { id: 'home', label: t('requests', lang), icon: Home },
+                  { id: 'earnings', label: t('earnings', lang), icon: Wallet },
+                  { id: 'support', label: t('support', lang), icon: HelpCircle },
+                  { id: 'profile', label: t('profile', lang), icon: User },
+                ] as const
+              ).map((item) => {
+                const Icon = item.icon;
+                const active = tab === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => setTab(item.id)}
+                    className={`h-full flex flex-col items-center justify-center gap-1 cursor-pointer ${
+                      active ? 'text-[#16A34A]' : 'text-slate-500 dark:text-slate-400'
+                    }`}
+                  >
+                    <Icon className="w-5 h-5" />
+                    <span className="text-[10px] font-semibold">{item.label}</span>
+                  </button>
+                );
+              })}
+            </nav>
+          </>
+        )}
+
+        {/* Chat Drawer */}
+        {showChat && activeRide && (
+          <div className="absolute inset-0 z-40 bg-black/40 backdrop-blur-xs flex flex-col justify-end">
+            <div className="bg-white dark:bg-slate-900 rounded-t-3xl h-[75%] flex flex-col border-t border-slate-200 dark:border-slate-800">
+              <div className="p-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
+                <div>
+                  <h4 className="text-sm font-bold">Chat with {activeRide.passengerName}</h4>
+                  <p className="text-[11px] text-slate-500">{activeRide.pickup.name}</p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowChat(false)}
+                  className="w-9 h-9 rounded-full hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center justify-center cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+              <div className="flex-1 overflow-y-auto p-4 space-y-2.5">
+                {activeRide.chatMessages.map((m) => (
+                  <div
+                    key={m.id}
+                    className={`max-w-[80%] p-2.5 rounded-2xl text-xs ${
+                      m.senderRole === 'driver'
+                        ? 'ml-auto bg-[#16A34A] text-white rounded-br-xs'
+                        : 'mr-auto bg-slate-100 dark:bg-slate-800 text-slate-900 dark:text-slate-100 rounded-bl-xs'
+                    }`}
+                  >
+                    <p>{m.text}</p>
+                  </div>
+                ))}
+              </div>
+              <form
+                onSubmit={handleSendChat}
+                className="p-3 border-t border-slate-200 dark:border-slate-800 flex items-center gap-2"
+              >
+                <input
+                  value={chatText}
+                  onChange={(e) => setChatText(e.target.value)}
+                  placeholder="Message passenger..."
+                  className="flex-1 h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-xs"
+                />
+                <button
+                  type="submit"
+                  className="w-10 h-10 rounded-xl bg-[#16A34A] text-white flex items-center justify-center cursor-pointer"
+                >
+                  <Send className="w-4 h-4" />
+                </button>
+              </form>
+            </div>
+          </div>
+        )}
+
+        {/* Simulated Call Overlay */}
+        {showCall && activeRide && (
+          <div className="absolute inset-0 z-40 bg-slate-950/95 text-white flex flex-col items-center justify-between p-8">
+            <div className="text-center space-y-2 pt-8">
+              <p className="text-xs text-green-400 font-semibold">Calling Passenger</p>
+              <Avatar name={activeRide.passengerName} size="lg" className="mx-auto" />
+              <h3 className="text-xl font-bold pt-2">{activeRide.passengerName}</h3>
+              <p className="text-sm text-slate-400 font-mono-nums">{activeRide.passengerPhone}</p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowCall(false)}
+              className="w-16 h-16 rounded-full bg-red-600 hover:bg-red-700 flex items-center justify-center shadow-lg cursor-pointer"
+            >
+              <PhoneCall className="w-7 h-7" />
+            </button>
+          </div>
+        )}
+        {/* Top Up Wallet Modal (Simulated JazzCash / Easypaisa) */}
+        {showTopUp && (
+          <div className="absolute inset-0 z-40 bg-black/50 backdrop-blur-xs flex items-end sm:items-center justify-center p-4">
+            <div className="w-full bg-white dark:bg-slate-900 rounded-2xl p-5 space-y-4 border border-slate-200 dark:border-slate-800">
+              <div className="flex items-center justify-between">
+                <div>
+                  <h4 className="text-base font-bold">Top up wallet</h4>
+                  <p className="text-[11px] text-slate-500">
+                    Current balance:{' '}
+                    <span
+                      className={`font-mono-nums font-bold ${
+                        isWalletBlocked ? 'text-red-600' : 'text-[#16A34A]'
+                      }`}
+                    >
+                      {formatPKR(driver.walletBalance)}
+                    </span>
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowTopUp(false);
+                    setTopUpSuccessMsg('');
+                  }}
+                  className="p-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              {/* Payment method */}
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => setTopUpMethod('jazzcash')}
+                  className={`p-3 rounded-xl border text-xs font-bold text-center cursor-pointer ${
+                    topUpMethod === 'jazzcash'
+                      ? 'border-[#16A34A] bg-green-50 dark:bg-green-950/40 text-[#16A34A]'
+                      : 'border-slate-200 dark:border-slate-700'
+                  }`}
+                >
+                  JazzCash
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setTopUpMethod('easypaisa')}
+                  className={`p-3 rounded-xl border text-xs font-bold text-center cursor-pointer ${
+                    topUpMethod === 'easypaisa'
+                      ? 'border-[#16A34A] bg-green-50 dark:bg-green-950/40 text-[#16A34A]'
+                      : 'border-slate-200 dark:border-slate-700'
+                  }`}
+                >
+                  Easypaisa
+                </button>
+              </div>
+
+              {/* Preset amounts */}
+              <div className="grid grid-cols-3 gap-2">
+                {[500, 1000, 2000].map((amt) => (
+                  <button
+                    key={amt}
+                    type="button"
+                    onClick={() => setTopUpAmount(amt)}
+                    className={`py-2 rounded-xl border text-xs font-mono-nums font-bold cursor-pointer ${
+                      topUpAmount === amt
+                        ? 'border-[#16A34A] bg-green-50 dark:bg-green-950/40 text-[#16A34A]'
+                        : 'border-slate-200 dark:border-slate-700'
+                    }`}
+                  >
+                    Rs. {amt}
+                  </button>
+                ))}
+              </div>
+
+              <div className="space-y-2">
+                <input
+                  type="number"
+                  min={50}
+                  value={topUpAmount}
+                  onChange={(e) => setTopUpAmount(Number(e.target.value) || 0)}
+                  placeholder="Custom Amount (PKR)"
+                  className="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-xs font-mono-nums"
+                />
+                <input
+                  type="tel"
+                  value={topUpAccount}
+                  onChange={(e) => setTopUpAccount(e.target.value)}
+                  placeholder={`${
+                    topUpMethod === 'jazzcash' ? 'JazzCash' : 'Easypaisa'
+                  } Mobile Number (03XX-XXXXXXX)`}
+                  className="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-xs font-mono-nums"
+                />
+              </div>
+
+              {topUpSuccessMsg && (
+                <div className="p-2.5 rounded-xl bg-green-50 dark:bg-green-950/40 text-[#16A34A] text-xs font-bold flex items-center gap-1.5">
+                  <CheckCircle2 className="w-4 h-4 shrink-0" />
+                  <span>{topUpSuccessMsg}</span>
+                </div>
+              )}
+
+              <button
+                type="button"
+                onClick={() => {
+                  if (topUpAmount <= 0) return;
+                  topUpDriverWallet(setState, driver.id, topUpAmount, topUpMethod, topUpAccount);
+                  setTopUpSuccessMsg(
+                    `Added ${formatPKR(topUpAmount)} via ${
+                      topUpMethod === 'jazzcash' ? 'JazzCash' : 'Easypaisa'
+                    }!`
+                  );
+                  setTimeout(() => {
+                    setShowTopUp(false);
+                    setTopUpSuccessMsg('');
+                  }, 1200);
+                }}
+                className="w-full min-h-[46px] rounded-xl bg-[#16A34A] hover:bg-green-700 text-white text-xs font-bold cursor-pointer"
+              >
+                Confirm Simulated Top-Up ({formatPKR(topUpAmount)})
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+};
