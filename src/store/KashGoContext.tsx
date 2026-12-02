@@ -369,9 +369,16 @@ export const KashGoProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       }));
       return { ok: true, needsDriverSignup: !hasDriverProfile };
     } catch (error) {
+      const msg = error instanceof Error ? error.message : 'Google Sign-In cancelled or failed.';
+      if (msg.includes('auth/unauthorized-domain')) {
+        return {
+          ok: false,
+          error: `Domain "${window.location.hostname}" is not authorized in Firebase Authentication. Add it under Firebase Console → Authentication → Settings → Authorized domains.`,
+        };
+      }
       return {
         ok: false,
-        error: error instanceof Error ? error.message : 'Google Sign-In cancelled or failed.',
+        error: msg,
       };
     }
   };

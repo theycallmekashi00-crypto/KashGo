@@ -124,7 +124,7 @@ export async function syncDriverRegistrationToCloud(driver: Driver): Promise<voi
         city: validCity(driver.city),
         vehicleType: validVehicle(driver.vehicleType),
         vehicleModel: clip(driver.vehicleModel, 80, 'Suzuki Alto'),
-        plateNumber: clip(driver.plateNumber.toUpperCase(), 24, 'AJK-1000'),
+        plateNumber: clip(driver.plateNumber.toUpperCase().length >= 2 ? driver.plateNumber.toUpperCase() : 'AJK-1000', 24, 'AJK-1000'),
         photo: clip(driver.photo, 500, DRIVER_AVATARS[0]),
         status: 'Pending',
         isOnline: false,
@@ -137,7 +137,7 @@ export async function syncDriverRegistrationToCloud(driver: Driver): Promise<voi
         city: validCity(driver.city),
         vehicleType: validVehicle(driver.vehicleType),
         vehicleModel: clip(driver.vehicleModel, 80, 'Suzuki Alto'),
-        plateNumber: clip(driver.plateNumber.toUpperCase(), 24, 'AJK-1000'),
+        plateNumber: clip(driver.plateNumber.toUpperCase().length >= 2 ? driver.plateNumber.toUpperCase() : 'AJK-1000', 24, 'AJK-1000'),
         photo: clip(driver.photo, 500, DRIVER_AVATARS[0]),
         status: 'Pending',
         isOnline: false,
@@ -152,10 +152,12 @@ export async function syncDriverRegistrationToCloud(driver: Driver): Promise<voi
     const privRef = doc(db, 'drivers_private', uid);
     const privSnap = await getDoc(privRef);
     if (!privSnap.exists()) {
+      const safePhone = driver.phone.trim().length >= 4 ? driver.phone : '0345-0000000';
+      const safeCnic = driver.cnic.trim().length >= 5 ? driver.cnic : '82201-0000000-1';
       await setDoc(privRef, {
         uid,
-        phone: clip(driver.phone, 24, '0345-0000000'),
-        cnic: clip(driver.cnic, 24, '82201-0000000-1'),
+        phone: clip(safePhone, 24, '0345-0000000'),
+        cnic: clip(safeCnic, 24, '82201-0000000-1'),
         licenseDoc: clip(driver.licenseDoc, 120, 'Uploaded-DL.jpg'),
         vehicleDoc: clip(driver.vehicleDoc, 120, 'Uploaded-Reg.jpg'),
         walletBalance: 0,
@@ -186,13 +188,13 @@ export async function syncCreateRideToCloud(ride: Ride): Promise<void> {
       vehicleType: validVehicle(ride.vehicleType),
       city: validCity(ride.city),
       pickupName: clip(ride.pickup.name, 140, 'Pickup'),
-      pickupTown: clip(ride.pickup.town, 80, ride.city),
-      pickupArea: clip(ride.pickup.area, 140, ride.pickup.town),
+      pickupTown: clip(ride.pickup.town, 80, ride.city || 'Muzaffarabad'),
+      pickupArea: clip(ride.pickup.area, 140, ride.pickup.town || ride.city || 'Muzaffarabad'),
       pickupLat: Number(pickupCoords.lat),
       pickupLng: Number(pickupCoords.lng),
       dropoffName: clip(ride.dropoff.name, 140, 'Dropoff'),
-      dropoffTown: clip(ride.dropoff.town, 80, ride.city),
-      dropoffArea: clip(ride.dropoff.area, 140, ride.dropoff.town),
+      dropoffTown: clip(ride.dropoff.town, 80, ride.city || 'Muzaffarabad'),
+      dropoffArea: clip(ride.dropoff.area, 140, ride.dropoff.town || ride.city || 'Muzaffarabad'),
       dropoffLat: Number(dropoffCoords.lat),
       dropoffLng: Number(dropoffCoords.lng),
       distanceKm: Math.max(0, Number(ride.distanceKm) || 1),
