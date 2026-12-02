@@ -10,6 +10,7 @@ import {
   CreditCard,
   Download,
   FileText,
+  Flame,
   Globe,
   LayoutDashboard,
   LogOut,
@@ -17,12 +18,10 @@ import {
   Menu,
   MessageSquareWarning,
   Moon,
-  Plus,
   Search,
   Settings,
   ShieldAlert,
   ShieldCheck,
-  Sparkles,
   Sun,
   Users,
   X,
@@ -38,9 +37,6 @@ import {
   replySupportTicket,
   sendAnnouncement,
   settleDriverPayout,
-  simulateRandomDriverSignup,
-  simulateRandomRide,
-  simulateRandomSOS,
   suspendDriver,
   togglePassengerBlock,
   togglePromoCode,
@@ -70,6 +66,9 @@ import { KashGoLogo } from '../../components/KashGoLogo';
 import { Avatar } from '../../components/Avatar';
 import { SimulatedMap } from '../../components/SimulatedMap';
 import { AdminCharts } from '../../components/AdminCharts';
+import { PickupHeatmapPanel } from '../../components/PickupHeatmapPanel';
+import { aggregatePickupDemand } from '../../utils/heatmap';
+import { ADMIN_BOOTSTRAP_EMAIL } from '../../services/firebaseSync';
 
 type AdminSection =
   | 'dashboard'
@@ -85,26 +84,39 @@ type AdminSection =
   | 'admin_users'
   | 'activity_log';
 
-interface AdminAppProps {
-  compactDemo?: boolean;
-}
-
-export const AdminApp: React.FC<AdminAppProps> = ({ compactDemo = false }) => {
+export const AdminApp: React.FC = () => {
   const {
     state,
     setState,
     session,
     setSession,
+    firebaseUser,
     isCloudConnected,
     signInWithGoogleForRole,
+    signOutCloud,
     toggleDarkMode,
     toggleLanguage,
     switchRole,
   } = useKashGo();
 
+  const needsAdminGoogleAuth =
+    !isCloudConnected ||
+    firebaseUser?.email?.toLowerCase() !== ADMIN_BOOTSTRAP_EMAIL;
+
   const [section, setSection] = useState<AdminSection>('dashboard');
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [globalSearch, setGlobalSearch] = useState('');
+  const [liveMapHeatmapEnabled, setLiveMapHeatmapEnabled] = useState(true);
+
+  const liveHeatmapSummary = useMemo(
+    () =>
+      aggregatePickupDemand(state.rides, {
+        timeRange: 'all',
+        city: 'all',
+        serviceType: 'all',
+      }),
+    [state.rides]
+  );
 
   // Rides filters
   const [rideStatusFilter, setRideStatusFilter] = useState<string>('all');
@@ -350,109 +362,81 @@ export const AdminApp: React.FC<AdminAppProps> = ({ compactDemo = false }) => {
           })}
         </nav>
 
-        {!compactDemo && (
-          <div className="p-3 border-t border-slate-200 dark:border-slate-800 space-y-2">
-            <button
-              type="button"
-              onClick={() => switchRole(null, false)}
-              className="w-full py-2 px-3 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold hover:border-[#16A34A] cursor-pointer"
-            >
-              Switch Role
-            </button>
-            <button
-              type="button"
-              onClick={() =>
-                setSession((s) => ({ ...s, activeRole: null, adminAuthEmail: null }))
-              }
-              className="w-full py-2 px-3 rounded-xl text-xs font-semibold text-red-600 hover:bg-red-50 dark:hover:bg-red-950/30 inline-flex items-center justify-center gap-1.5 cursor-pointer"
-            >
-              <LogOut className="w-3.5 h-3.5" />
-              <span>Log Out</span>
-            </button>
-          </div>
-        )}
+        <div className="p-3 border-t border-slate-200 dark:border-slate-800 space-y-2">
+          <button
+            type="button"
+            onClick={() => switchRole(null)}
+            className="w-full py-2 px-3 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold hover:border-[#16A34A] cursor-pointer"
+          >
+            Switch Role
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              void signOutCloud();
+              setSession((s) => ({ ...s, activeRole: null, adminAuthEmail: null }));
+            }}
+            className="w-full py-2 px-3 rounded-xl text-xs font-semibold text-red-600 hover:bg-red-50 dark:hover:bg-red-950/30 inline-flex items-center justify-center gap-1.5 cursor-pointer"
+          >
+            <LogOut className="w-3.5 h-3.5" />
+            <span>Log Out</span>
+          </button>
+        </div>
       </aside>
 
       {/* Main Content Area */}
       <div className="flex-1 flex flex-col min-w-0">
         {/* Top Bar */}
-        <header className="h-14 px-4 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 flex items-center justify-between gap-3 sticky top-0 z-20 shrink-0">
-          <div className="flex items-center gap-2.5 min-w-0">
+        <header className="h-14 px-3 sm:px-4 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 flex items-center justify-between gap-2 sm:gap-3 sticky top-0 z-20 shrink-0">
+          <div className="flex items-center gap-2 min-w-0">
             <button
               type="button"
               onClick={() => setSidebarOpen(true)}
-              className="lg:hidden p-2 rounded-lg border border-slate-200 dark:border-slate-700"
+              className="lg:hidden w-8 h-8 rounded-lg border border-slate-200 dark:border-slate-700 flex items-center justify-center shrink-0"
               aria-label="Open menu"
             >
               <Menu className="w-4 h-4" />
             </button>
-            <div className="relative w-44 sm:w-64">
-              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-3" />
+            <div className="relative w-32 sm:w-56 md:w-64">
+              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 sm:left-3 top-2.5 sm:top-3" />
               <input
                 type="text"
                 value={globalSearch}
                 onChange={(e) => setGlobalSearch(e.target.value)}
                 placeholder="Search rides, drivers, plates..."
-                className="w-full h-9 pl-8 pr-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-xs focus:outline-none focus:ring-2 focus:ring-[#16A34A]"
+                className="w-full h-8 sm:h-9 pl-7 sm:pl-8 pr-2.5 sm:pr-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-xs focus:outline-none focus:ring-2 focus:ring-[#16A34A]"
               />
             </div>
           </div>
 
-          {/* Simulation Helper Panel + Live DB Connect + Theme */}
-          <div className="flex items-center gap-1.5 shrink-0 overflow-x-auto">
-            {!compactDemo && !isCloudConnected && (
+          {/* Live DB Connect + Language + Theme */}
+          <div className="flex items-center gap-1.5 shrink-0">
+            {needsAdminGoogleAuth && (
               <button
                 type="button"
                 onClick={() => void signInWithGoogleForRole('admin')}
-                className="h-8 px-2.5 rounded-lg bg-[#16A34A] hover:bg-green-700 text-white text-[11px] font-bold inline-flex items-center gap-1 whitespace-nowrap cursor-pointer"
+                className="h-8 px-2 sm:px-2.5 rounded-lg bg-[#16A34A] hover:bg-green-700 text-white text-[11px] font-bold inline-flex items-center gap-1 whitespace-nowrap cursor-pointer"
               >
-                <ShieldCheck className="w-3.5 h-3.5" />
-                <span>Connect Live DB</span>
+                <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
+                <span className="hidden sm:inline">Connect Live DB</span>
+                <span className="sm:hidden">Live DB</span>
               </button>
             )}
             <button
               type="button"
-              onClick={() => simulateRandomRide(setState, state)}
-              className="h-8 px-2.5 rounded-lg bg-green-50 dark:bg-green-950/50 border border-green-200 dark:border-green-800 text-[#16A34A] text-[11px] font-bold inline-flex items-center gap-1 hover:bg-green-100 whitespace-nowrap cursor-pointer"
+              onClick={toggleLanguage}
+              className="h-8 px-2 sm:px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 text-[11px] font-semibold cursor-pointer"
             >
-              <Plus className="w-3.5 h-3.5" />
-              <span>Sim Ride</span>
+              {session.language === 'en' ? 'اردو' : 'EN'}
             </button>
             <button
               type="button"
-              onClick={() => simulateRandomSOS(setState, state)}
-              className="h-8 px-2.5 rounded-lg bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-800 text-red-600 text-[11px] font-bold inline-flex items-center gap-1 hover:bg-red-100 whitespace-nowrap cursor-pointer"
+              onClick={toggleDarkMode}
+              className="w-8 h-8 rounded-lg border border-slate-200 dark:border-slate-700 flex items-center justify-center shrink-0 cursor-pointer"
+              aria-label="Toggle theme"
             >
-              <AlertTriangle className="w-3.5 h-3.5" />
-              <span>Sim SOS</span>
+              {session.darkMode ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
             </button>
-            <button
-              type="button"
-              onClick={() => simulateRandomDriverSignup(setState)}
-              className="h-8 px-2.5 rounded-lg bg-amber-50 dark:bg-amber-950/50 border border-amber-200 dark:border-amber-800 text-amber-700 dark:text-amber-300 text-[11px] font-bold inline-flex items-center gap-1 hover:bg-amber-100 whitespace-nowrap cursor-pointer"
-            >
-              <Sparkles className="w-3.5 h-3.5" />
-              <span>Sim Signup</span>
-            </button>
-            {!compactDemo && (
-              <>
-                <button
-                  type="button"
-                  onClick={toggleLanguage}
-                  className="h-8 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 text-[11px] font-semibold cursor-pointer"
-                >
-                  {session.language === 'en' ? 'اردو' : 'EN'}
-                </button>
-                <button
-                  type="button"
-                  onClick={toggleDarkMode}
-                  className="w-8 h-8 rounded-lg border border-slate-200 dark:border-slate-700 flex items-center justify-center cursor-pointer"
-                  aria-label="Toggle theme"
-                >
-                  {session.darkMode ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
-                </button>
-              </>
-            )}
           </div>
         </header>
 
@@ -519,6 +503,14 @@ export const AdminApp: React.FC<AdminAppProps> = ({ compactDemo = false }) => {
                 ))}
               </div>
 
+              {/* Pickup Demand Heatmap (Firestore Ride Aggregation) */}
+              <PickupHeatmapPanel
+                rides={state.rides}
+                drivers={state.drivers}
+                isCloudConnected={isCloudConnected}
+                onConnectCloud={() => signInWithGoogleForRole('admin')}
+              />
+
               {/* 4 Charts */}
               <AdminCharts rides={state.rides} />
 
@@ -567,12 +559,26 @@ export const AdminApp: React.FC<AdminAppProps> = ({ compactDemo = false }) => {
           {/* 2. LIVE MAP & ACTIVE RIDES */}
           {section === 'live_map' && (
             <div className="space-y-5">
-              <div className="flex items-center justify-between">
-                <h1 className="text-xl font-extrabold">Live Map & Active Rides</h1>
-                <span className="text-xs font-mono-nums text-slate-500">
-                  {state.drivers.filter((d) => d.isOnline).length} online drivers ·{' '}
-                  {activeRides.length} active rides
-                </span>
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h1 className="text-xl font-extrabold">Live Map & Active Rides</h1>
+                  <p className="text-xs font-mono-nums text-slate-500">
+                    {state.drivers.filter((d) => d.isOnline).length} online drivers ·{' '}
+                    {activeRides.length} active rides · {liveHeatmapSummary.uniqueZones} demand zones
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setLiveMapHeatmapEnabled((v) => !v)}
+                  className={`h-8 px-3 rounded-lg border text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer ${
+                    liveMapHeatmapEnabled
+                      ? 'bg-[#16A34A] border-[#16A34A] text-white'
+                      : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200'
+                  }`}
+                >
+                  <Flame className="w-3.5 h-3.5 shrink-0" />
+                  <span>Pickup Heatmap {liveMapHeatmapEnabled ? 'On' : 'Off'}</span>
+                </button>
               </div>
 
               <SimulatedMap
@@ -581,7 +587,9 @@ export const AdminApp: React.FC<AdminAppProps> = ({ compactDemo = false }) => {
                 activeRides={activeRides}
                 sosAlerts={state.sosAlerts}
                 places={KASHMIR_PLACES}
-                heightClass="h-72"
+                heatmapPoints={liveHeatmapSummary.points}
+                showHeatmap={liveMapHeatmapEnabled}
+                heightClass="h-80"
               />
 
               <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 overflow-hidden">
@@ -604,7 +612,7 @@ export const AdminApp: React.FC<AdminAppProps> = ({ compactDemo = false }) => {
                       {activeRides.length === 0 ? (
                         <tr>
                           <td colSpan={6} className="p-6 text-center text-slate-400">
-                            No active rides right now. Click "Sim Ride" above to test!
+                            No active rides right now. Live rides from passengers will appear here automatically.
                           </td>
                         </tr>
                       ) : (
@@ -1000,13 +1008,6 @@ export const AdminApp: React.FC<AdminAppProps> = ({ compactDemo = false }) => {
             <div className="space-y-4">
               <div className="flex items-center justify-between">
                 <h1 className="text-xl font-extrabold">SOS & Safety Alerts</h1>
-                <button
-                  type="button"
-                  onClick={() => simulateRandomSOS(setState, state)}
-                  className="h-9 px-3.5 rounded-xl bg-red-600 text-white text-xs font-bold cursor-pointer"
-                >
-                  Trigger Test SOS
-                </button>
               </div>
 
               <div className="space-y-3">
@@ -1899,7 +1900,7 @@ export const AdminApp: React.FC<AdminAppProps> = ({ compactDemo = false }) => {
               </div>
             </div>
 
-            {/* Simulated Document Preview Boxes */}
+            {/* Uploaded Document Preview Boxes */}
             <div className="grid grid-cols-2 gap-3 text-xs">
               <div className="p-3 rounded-xl border border-dashed border-slate-300 dark:border-slate-700 text-center space-y-1">
                 <FileText className="w-6 h-6 mx-auto text-[#16A34A]" />

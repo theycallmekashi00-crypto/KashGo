@@ -2,11 +2,9 @@ import React, { useEffect, useState } from 'react';
 import {
   ArrowLeft,
   Car,
-  Columns3,
   Globe,
   Lock,
   Moon,
-  Phone,
   Sun,
   User,
   UserPlus,
@@ -14,7 +12,7 @@ import {
 import { KashGoLogo } from '../components/KashGoLogo';
 import { PWAInstallButton } from '../components/PWAInstallButton';
 import { useKashGo } from '../store/KashGoContext';
-import { KASHMIR_HERO_IMAGE, KASHMIR_PLACES } from '../data/mockData';
+import { KASHMIR_HERO_IMAGE } from '../data/mockData';
 import { Role } from '../types';
 import { t } from '../utils/i18n';
 
@@ -25,7 +23,6 @@ export const LandingLogin: React.FC<{
 }> = ({ onStartDriverRegistration, openAdminPrompt = false, onCloseAdminPrompt }) => {
   const {
     state,
-    setState,
     session,
     setSession,
     firebaseUser,
@@ -34,7 +31,6 @@ export const LandingLogin: React.FC<{
     signOutCloud,
     toggleDarkMode,
     toggleLanguage,
-    switchRole,
   } = useKashGo();
   const lang = session.language;
   const [googleLoading, setGoogleLoading] = useState(false);
@@ -51,11 +47,6 @@ export const LandingLogin: React.FC<{
       setAdminError('');
     }
   }, [openAdminPrompt]);
-  const [phone, setPhone] = useState('0300-6200000');
-  const [passengerName, setPassengerName] = useState('Ayesha Farooq');
-  const [otpSent, setOtpSent] = useState(false);
-  const [otp, setOtp] = useState('');
-  const [otpError, setOtpError] = useState('');
 
   // Admin login fields
   const [adminEmail, setAdminEmail] = useState('');
@@ -64,17 +55,8 @@ export const LandingLogin: React.FC<{
 
   const handleOpenRole = (role: Role) => {
     setSelectedRole(role);
-    setOtpSent(false);
-    setOtp('');
-    setOtpError('');
     setAdminError('');
     setGoogleError('');
-    if (role === 'passenger') {
-      setPhone('0300-6200000');
-      setPassengerName('Ayesha Farooq');
-    } else if (role === 'driver') {
-      setPhone('0345-5100000');
-    }
   };
 
   const handleGoogleLogin = async (role: Role) => {
@@ -91,87 +73,6 @@ export const LandingLogin: React.FC<{
     }
   };
 
-  const handleSendOtp = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (phone.trim().length < 7) {
-      setOtpError(lang === 'ur' ? 'درست فون نمبر درج کریں' : 'Enter a valid Pakistani phone number');
-      return;
-    }
-    setOtpError('');
-    setOtpSent(true);
-  };
-
-  const handleVerifyOtp = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!/^\d{4}$/.test(otp.trim())) {
-      setOtpError(
-        lang === 'ur' ? 'براہ کرم 4 ہندسوں کا OTP درج کریں' : 'Please enter any 4-digit OTP (e.g. 1234)'
-      );
-      return;
-    }
-
-    if (selectedRole === 'passenger') {
-      const existing = state.passengers.find(
-        (p) => p.phone.replace(/\D/g, '') === phone.replace(/\D/g, '')
-      );
-      if (existing) {
-        if (existing.status === 'Blocked') {
-          setOtpError('This passenger account is blocked by Admin.');
-          return;
-        }
-        setSession((s) => ({
-          ...s,
-          passengerAuthId: existing.id,
-          activeRole: 'passenger',
-          isDemoMode: false,
-        }));
-      } else {
-        const newId = `psg-${Date.now()}`;
-        const newPsg = {
-          id: newId,
-          name: passengerName.trim() || 'KashGo Rider',
-          phone: phone.trim(),
-          city: 'Muzaffarabad' as const,
-          rating: 5.0,
-          totalRides: 0,
-          status: 'Active' as const,
-          savedPlaces: [
-            { label: 'Home' as const, place: KASHMIR_PLACES[0] },
-            { label: 'Work' as const, place: KASHMIR_PLACES[4] },
-          ],
-          joinedAt: new Date().toISOString(),
-        };
-        setState((prev) => ({ ...prev, passengers: [newPsg, ...prev.passengers] }));
-        setSession((s) => ({
-          ...s,
-          passengerAuthId: newId,
-          activeRole: 'passenger',
-          isDemoMode: false,
-        }));
-      }
-    } else if (selectedRole === 'driver') {
-      const existing = state.drivers.find(
-        (d) => d.phone.replace(/\D/g, '') === phone.replace(/\D/g, '')
-      );
-      if (existing) {
-        setSession((s) => ({
-          ...s,
-          driverAuthId: existing.id,
-          activeRole: 'driver',
-          isDemoMode: false,
-        }));
-      } else {
-        // Default to first approved driver or direct to registration
-        setSession((s) => ({
-          ...s,
-          driverAuthId: state.drivers[0]?.id || null,
-          activeRole: 'driver',
-          isDemoMode: false,
-        }));
-      }
-    }
-  };
-
   const handleAdminSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     const enteredUser = adminEmail.trim().toLowerCase();
@@ -185,7 +86,6 @@ export const LandingLogin: React.FC<{
         ...s,
         adminAuthEmail: enteredUser,
         activeRole: 'admin',
-        isDemoMode: false,
       }));
     } else {
       setAdminError('Invalid username or password.');
@@ -196,7 +96,7 @@ export const LandingLogin: React.FC<{
     <div className="min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col">
       {/* Clean 3-zone Top Bar */}
       <header className="border-b border-slate-200 dark:border-slate-800 bg-white/90 dark:bg-slate-900/90 backdrop-blur-md sticky top-0 z-30">
-        <div className="max-w-6xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-8">
+        <div className="max-w-6xl mx-auto px-3 sm:px-6 h-14 sm:h-16 flex items-center justify-between gap-2 sm:gap-6">
           <div
             onClick={() => {
               const next = logoTapCount + 1;
@@ -207,10 +107,10 @@ export const LandingLogin: React.FC<{
                 setLogoTapCount(next);
               }
             }}
-            className="cursor-pointer"
+            className="cursor-pointer shrink-0"
             title="KashGo"
           >
-            <KashGoLogo size="md" />
+            <KashGoLogo size="sm" />
           </div>
 
           <nav className="hidden md:flex items-center gap-6 text-sm font-medium text-slate-600 dark:text-slate-300">
@@ -230,20 +130,20 @@ export const LandingLogin: React.FC<{
             </button>
           </nav>
 
-          <div className="flex items-center gap-2 shrink-0">
-            <PWAInstallButton lang={lang} />
+          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+            <PWAInstallButton lang={lang} compact />
             <button
               type="button"
               onClick={toggleLanguage}
-              className="h-10 px-3 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
+              className="h-8 sm:h-9 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
             >
-              <Globe className="w-3.5 h-3.5" />
-              <span>{lang === 'en' ? 'اردو' : 'English'}</span>
+              <Globe className="w-3.5 h-3.5 shrink-0" />
+              <span>{lang === 'en' ? 'اردو' : 'EN'}</span>
             </button>
             <button
               type="button"
               onClick={toggleDarkMode}
-              className="h-10 px-3 rounded-lg border border-slate-200 dark:border-slate-700 flex items-center justify-center gap-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 shrink-0 cursor-pointer"
+              className="w-8 h-8 sm:w-auto sm:h-9 sm:px-3 rounded-lg border border-slate-200 dark:border-slate-700 flex items-center justify-center gap-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 shrink-0 cursor-pointer"
               aria-label="Toggle theme"
             >
               {session.darkMode ? <Sun className="w-4 h-4 text-amber-400" /> : <Moon className="w-4 h-4" />}
@@ -255,80 +155,70 @@ export const LandingLogin: React.FC<{
         </div>
       </header>
 
-      <main className="flex-1 max-w-6xl w-full mx-auto px-4 sm:px-6 py-8 sm:py-12">
+      <main className="flex-1 max-w-6xl w-full mx-auto px-4 sm:px-6 py-6 sm:py-12">
         {!selectedRole ? (
-          <div className="space-y-10">
+          <div className="space-y-8 sm:space-y-10">
             {/* Hero Split Section */}
-            <div className="grid lg:grid-cols-12 gap-8 items-stretch">
-              <div className="lg:col-span-6 flex flex-col justify-center space-y-5">
-                <p className="text-sm font-medium text-[#16A34A]">
-                  Muzaffarabad · Mirpur · Kotli · Bagh · Rawalakot
+            <div className="grid lg:grid-cols-12 gap-6 sm:gap-8 items-stretch">
+              <div className="lg:col-span-6 flex flex-col justify-center space-y-4 sm:space-y-5">
+                <p className="text-xs sm:text-sm font-medium text-[#16A34A]">
+                  Muzaffarabad · Mirpur · Kotli · Bagh · Rawalakot · Hajira
                 </p>
                 <h1 className="text-3xl sm:text-4xl lg:text-5xl font-extrabold tracking-tight text-slate-900 dark:text-white leading-tight [text-wrap:balance]">
                   {t('tagline', lang)}
                 </h1>
-                <p className="text-base text-slate-600 dark:text-slate-400 max-w-xl leading-relaxed">
+                <p className="text-sm sm:text-base text-slate-600 dark:text-slate-400 max-w-xl leading-relaxed">
                   {lang === 'ur'
                     ? 'مسافر خود کرایہ تجویز کریں، ڈرائیورز پیشکش قبول کریں یا نیا کرایہ دیں۔ آزاد کشمیر کی پہلی فیئر-نیگوشی ایشن رائیڈ ایپ۔'
-                    : 'Propose your own fare in PKR, receive live counter-offers from verified local drivers, and monitor operations in real time across Azad Kashmir.'}
+                    : 'Propose your own fare in PKR, receive live counter-offers from verified local drivers, and track trips in real time across Azad Kashmir.'}
                 </p>
 
-                <div className="pt-2 flex flex-wrap items-center gap-3">
+                <div className="pt-1 flex flex-wrap items-center gap-2.5 sm:gap-3">
                   <button
                     type="button"
                     disabled={googleLoading}
                     onClick={() => handleGoogleLogin('passenger')}
-                    className="min-h-[48px] px-6 py-3 rounded-xl bg-[#16A34A] hover:bg-green-700 text-white font-semibold text-sm inline-flex items-center gap-2.5 shadow-sm transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                    className="min-h-[46px] px-5 sm:px-6 py-2.5 rounded-xl bg-[#16A34A] hover:bg-green-700 text-white font-semibold text-sm inline-flex items-center gap-2 shadow-sm transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                   >
-                    <User className="w-4 h-4" />
+                    <User className="w-4 h-4 shrink-0" />
                     <span>
                       {googleLoading
                         ? 'Connecting...'
-                        : isCloudConnected && firebaseUser
-                        ? `Book a Ride (${firebaseUser.displayName?.split(' ')[0] || 'Live'})`
-                        : `${t('passenger', lang)} · Live Login`}
+                        : lang === 'ur'
+                        ? 'سواری بُک کریں'
+                        : 'Book a Ride'}
                     </span>
                   </button>
                   <button
                     type="button"
-                    onClick={() => handleOpenRole('driver')}
-                    className="min-h-[48px] px-5 py-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-100 font-semibold text-sm inline-flex items-center gap-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                    disabled={googleLoading}
+                    onClick={() => handleGoogleLogin('driver')}
+                    className="min-h-[46px] px-5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-100 font-semibold text-sm inline-flex items-center gap-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                   >
-                    <Car className="w-4 h-4 text-[#16A34A]" />
+                    <Car className="w-4 h-4 text-[#16A34A] shrink-0" />
                     <span>{t('driver', lang)}</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => switchRole('passenger', true)}
-                    className="min-h-[48px] px-4 py-3 rounded-xl border border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300 hover:border-[#16A34A] font-medium text-xs inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                  >
-                    <Columns3 className="w-3.5 h-3.5" />
-                    <span>{t('demoMode', lang)}</span>
                   </button>
                 </div>
                 {googleError && !selectedRole && (
                   <p className="text-xs text-red-600 dark:text-red-400 font-medium">{googleError}</p>
                 )}
-                <p className="text-xs text-slate-500 dark:text-slate-400">
-                  {t('demoModeDesc', lang)}
-                </p>
               </div>
 
               <div className="lg:col-span-6">
-                <div className="relative h-64 sm:h-80 lg:h-full min-h-[280px] rounded-2xl overflow-hidden border border-slate-200 dark:border-slate-800 bg-slate-200 dark:bg-slate-800">
+                <div className="relative h-56 sm:h-80 lg:h-full min-h-[240px] rounded-2xl overflow-hidden border border-slate-200 dark:border-slate-800 bg-slate-200 dark:bg-slate-800">
                   <img
                     src={KASHMIR_HERO_IMAGE}
                     alt="Muzaffarabad Kashmir valley roads"
                     referrerPolicy="no-referrer"
                     className="w-full h-full object-cover"
                   />
-                  <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-black/20 to-transparent flex flex-col justify-end p-6">
-                    <div className="text-white font-display font-bold text-lg">
-                      Chattar · Domel · Chowk Shaheedan · Kotli
+                  <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-black/20 to-transparent flex flex-col justify-end p-5 sm:p-6">
+                    <div className="text-white font-display font-bold text-base sm:text-lg">
+                      Chattar · Domel · Hajira · Abbaspur · Kotli
                     </div>
                     <div className="text-xs text-slate-200 mt-1 tabular-nums">
                       {state.drivers.filter((d) => d.status === 'Approved').length} verified drivers ·{' '}
-                      {state.rides.length} synced trips in store
+                      {state.rides.length} live rides
                     </div>
                   </div>
                 </div>
@@ -340,15 +230,15 @@ export const LandingLogin: React.FC<{
               <h2 id="role-heading" className="text-lg font-bold text-slate-900 dark:text-white">
                 {t('selectRole', lang)}
               </h2>
-              <div className="grid md:grid-cols-2 gap-5">
+              <div className="grid md:grid-cols-2 gap-4 sm:gap-5">
                 {/* Passenger Role Card */}
                 <button
                   type="button"
                   onClick={() => handleOpenRole('passenger')}
-                  className="text-start p-6 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-[#16A34A] dark:hover:border-[#16A34A] transition-colors flex flex-col justify-between gap-4 cursor-pointer group"
+                  className="text-start p-5 sm:p-6 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-[#16A34A] dark:hover:border-[#16A34A] transition-colors flex flex-col justify-between gap-4 cursor-pointer group"
                 >
                   <div className="space-y-3">
-                    <div className="w-11 h-11 rounded-xl bg-green-50 dark:bg-green-950/60 text-[#16A34A] flex items-center justify-center">
+                    <div className="w-10 h-10 sm:w-11 sm:h-11 rounded-xl bg-green-50 dark:bg-green-950/60 text-[#16A34A] flex items-center justify-center">
                       <User className="w-5 h-5" />
                     </div>
                     <div>
@@ -361,7 +251,7 @@ export const LandingLogin: React.FC<{
                     </div>
                   </div>
                   <span className="text-xs font-semibold text-[#16A34A]">
-                    Phone + OTP Login →
+                    Sign in with Google →
                   </span>
                 </button>
 
@@ -369,10 +259,10 @@ export const LandingLogin: React.FC<{
                 <button
                   type="button"
                   onClick={() => handleOpenRole('driver')}
-                  className="text-start p-6 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-[#16A34A] dark:hover:border-[#16A34A] transition-colors flex flex-col justify-between gap-4 cursor-pointer group"
+                  className="text-start p-5 sm:p-6 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-[#16A34A] dark:hover:border-[#16A34A] transition-colors flex flex-col justify-between gap-4 cursor-pointer group"
                 >
                   <div className="space-y-3">
-                    <div className="w-11 h-11 rounded-xl bg-green-50 dark:bg-green-950/60 text-[#16A34A] flex items-center justify-center">
+                    <div className="w-10 h-10 sm:w-11 sm:h-11 rounded-xl bg-green-50 dark:bg-green-950/60 text-[#16A34A] flex items-center justify-center">
                       <Car className="w-5 h-5" />
                     </div>
                     <div>
@@ -385,7 +275,7 @@ export const LandingLogin: React.FC<{
                     </div>
                   </div>
                   <span className="text-xs font-semibold text-[#16A34A]">
-                    Driver Login / Signup →
+                    Google Login / Registration →
                   </span>
                 </button>
               </div>
@@ -498,26 +388,31 @@ export const LandingLogin: React.FC<{
                   <div>
                     <h2 className="text-xl font-bold text-slate-900 dark:text-white">
                       {selectedRole === 'passenger' ? t('passenger', lang) : t('driver', lang)}{' '}
-                      {t('phoneLogin', lang)}
+                      {t('signIn', lang)}
                     </h2>
                     <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-                      Sign in with Google for live multi-phone sync, or use simulated OTP for offline demo.
+                      Sign in with your Google account for real-time live rides and multi-phone sync across Azad Kashmir.
                     </p>
                   </div>
 
-                  {/* Live Google Sign-In */}
-                  <div className="space-y-2">
+                  <div className="space-y-2.5">
                     <button
                       type="button"
                       disabled={googleLoading}
                       onClick={() => handleGoogleLogin(selectedRole)}
-                      className="w-full min-h-[46px] rounded-xl bg-slate-900 dark:bg-white hover:opacity-90 text-white dark:text-slate-900 font-semibold text-sm inline-flex items-center justify-center gap-2 transition-opacity cursor-pointer"
+                      className="w-full min-h-[48px] rounded-xl bg-[#16A34A] hover:bg-green-700 text-white font-semibold text-sm inline-flex items-center justify-center gap-2 transition-colors cursor-pointer"
                     >
                       <span>
                         {googleLoading
                           ? 'Signing in...'
                           : isCloudConnected && firebaseUser
-                          ? `Continue as ${firebaseUser.displayName || firebaseUser.email}`
+                          ? selectedRole === 'passenger'
+                            ? lang === 'ur'
+                              ? 'مسافر ایپ کھولیں'
+                              : 'Open Passenger App'
+                            : lang === 'ur'
+                            ? 'ڈرائیور ایپ کھولیں'
+                            : 'Open Driver App'
                           : 'Continue with Google (Live Sync)'}
                       </span>
                     </button>
@@ -525,7 +420,7 @@ export const LandingLogin: React.FC<{
                       <button
                         type="button"
                         onClick={signOutCloud}
-                        className="w-full text-[11px] text-slate-500 hover:text-red-600 cursor-pointer"
+                        className="w-full py-1.5 text-xs text-slate-500 hover:text-red-600 cursor-pointer"
                       >
                         Switch / Sign out Google account
                       </button>
@@ -535,155 +430,15 @@ export const LandingLogin: React.FC<{
                     )}
                   </div>
 
-                  <div className="relative flex items-center">
-                    <div className="flex-grow border-t border-slate-200 dark:border-slate-800" />
-                    <span className="shrink mx-3 text-[11px] text-slate-400">or quick demo OTP</span>
-                    <div className="flex-grow border-t border-slate-200 dark:border-slate-800" />
-                  </div>
-
-                  {/* Quick-select existing profiles for testing */}
-                  <div className="space-y-1.5">
-                    <label className="text-xs font-medium text-slate-500 dark:text-slate-400">
-                      Quick-pick test account
-                    </label>
-                    <div className="flex flex-wrap gap-2">
-                      {selectedRole === 'passenger' ? (
-                        state.passengers.slice(0, 3).map((p) => (
-                          <button
-                            key={p.id}
-                            type="button"
-                            onClick={() => {
-                              setPhone(p.phone);
-                              setPassengerName(p.name);
-                            }}
-                            className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs hover:border-[#16A34A] text-slate-700 dark:text-slate-200 cursor-pointer"
-                          >
-                            {p.name}
-                          </button>
-                        ))
-                      ) : (
-                        <>
-                          <button
-                            type="button"
-                            onClick={() => setPhone(state.drivers[0].phone)}
-                            className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs hover:border-[#16A34A] text-slate-700 dark:text-slate-200 cursor-pointer"
-                          >
-                            {state.drivers[0].name} (Approved)
-                          </button>
-                          {state.drivers.find((d) => d.status === 'Pending') && (
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setPhone(state.drivers.find((d) => d.status === 'Pending')!.phone)
-                              }
-                              className="px-2.5 py-1.5 rounded-lg border border-amber-300 dark:border-amber-800 text-xs text-amber-700 dark:text-amber-300 cursor-pointer"
-                            >
-                              {state.drivers.find((d) => d.status === 'Pending')!.name} (Pending)
-                            </button>
-                          )}
-                        </>
-                      )}
-                    </div>
-                  </div>
-
-                  {!otpSent ? (
-                    <form onSubmit={handleSendOtp} className="space-y-4">
-                      {selectedRole === 'passenger' && (
-                        <div className="space-y-1.5">
-                          <label className="text-xs font-medium text-slate-700 dark:text-slate-300">
-                            Name
-                          </label>
-                          <input
-                            type="text"
-                            value={passengerName}
-                            onChange={(e) => setPassengerName(e.target.value)}
-                            className="w-full h-11 px-3.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm focus:outline-none focus:ring-2 focus:ring-[#16A34A]"
-                            placeholder="Ayesha Farooq"
-                          />
-                        </div>
-                      )}
-
-                      <div className="space-y-1.5">
-                        <label className="text-xs font-medium text-slate-700 dark:text-slate-300">
-                          {t('phoneLogin', lang)}
-                        </label>
-                        <div className="relative">
-                          <Phone className="w-4 h-4 text-slate-400 absolute left-3.5 top-3.5" />
-                          <input
-                            type="tel"
-                            value={phone}
-                            onChange={(e) => setPhone(e.target.value)}
-                            className="w-full h-11 pl-10 pr-3.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm font-mono-nums focus:outline-none focus:ring-2 focus:ring-[#16A34A]"
-                            placeholder="0300-6200000"
-                            required
-                          />
-                        </div>
-                      </div>
-
-                      {otpError && (
-                        <p className="text-xs text-red-600 dark:text-red-400 font-medium">{otpError}</p>
-                      )}
-
-                      <button
-                        type="submit"
-                        className="w-full min-h-[46px] rounded-xl bg-[#16A34A] hover:bg-green-700 text-white font-semibold text-sm transition-colors cursor-pointer"
-                      >
-                        {t('sendOtp', lang)}
-                      </button>
-                    </form>
-                  ) : (
-                    <form onSubmit={handleVerifyOtp} className="space-y-4">
-                      <div className="p-3 rounded-xl bg-green-50 dark:bg-green-950/40 border border-green-200 dark:border-green-900 text-xs text-green-800 dark:text-green-200">
-                        Simulated SMS sent to <span className="font-mono-nums font-semibold">{phone}</span>.
-                        Enter any 4 digits below.
-                      </div>
-
-                      <div className="space-y-1.5">
-                        <label className="text-xs font-medium text-slate-700 dark:text-slate-300">
-                          {t('enterOtp', lang)}
-                        </label>
-                        <input
-                          type="text"
-                          inputMode="numeric"
-                          maxLength={4}
-                          value={otp}
-                          onChange={(e) => setOtp(e.target.value.replace(/\D/g, ''))}
-                          placeholder="1234"
-                          className="w-full h-12 px-4 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-center text-xl tracking-[0.5em] font-mono-nums focus:outline-none focus:ring-2 focus:ring-[#16A34A]"
-                          autoFocus
-                        />
-                      </div>
-
-                      {otpError && (
-                        <p className="text-xs text-red-600 dark:text-red-400 font-medium">{otpError}</p>
-                      )}
-
-                      <div className="flex gap-2">
-                        <button
-                          type="button"
-                          onClick={() => setOtp('1234')}
-                          className="px-4 min-h-[46px] rounded-xl border border-slate-300 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap cursor-pointer"
-                        >
-                          Fill 1234
-                        </button>
-                        <button
-                          type="submit"
-                          className="flex-1 min-h-[46px] rounded-xl bg-[#16A34A] hover:bg-green-700 text-white font-semibold text-sm transition-colors cursor-pointer"
-                        >
-                          {t('verifyLogin', lang)}
-                        </button>
-                      </div>
-                    </form>
-                  )}
-
                   {selectedRole === 'driver' && (
                     <div className="pt-4 border-t border-slate-200 dark:border-slate-800">
                       <button
                         type="button"
-                        onClick={onStartDriverRegistration}
+                        disabled={googleLoading}
+                        onClick={() => handleGoogleLogin('driver')}
                         className="w-full min-h-[44px] rounded-xl border border-dashed border-[#16A34A] text-[#16A34A] hover:bg-green-50 dark:hover:bg-green-950/30 text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors cursor-pointer"
                       >
-                        <UserPlus className="w-4 h-4" />
+                        <UserPlus className="w-4 h-4 shrink-0" />
                         <span>{t('registerAsDriver', lang)}</span>
                       </button>
                     </div>

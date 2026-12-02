@@ -129,7 +129,7 @@ service cloud.firestore {
           'distanceKm', 'suggestedFare', 'offeredFare', 'finalFare',
           'commissionAmount', 'driverPayout', 'payoutSettled', 'paymentMethod',
           'status', 'cancelReason', 'cancelledBy', 'passengerRatingGiven', 'passengerComment',
-          'courierType', 'courierSize', 'intercityMode', 'intercitySeats', 'promoCode', 'discountAmount',
+          'courierType', 'courierSize', 'courierRecipientName', 'courierFragile', 'intercityMode', 'intercitySeats', 'promoCode', 'discountAmount',
           'createdAt', 'updatedAt'
         ])
         && isValidId(data.id)
@@ -168,6 +168,8 @@ service cloud.firestore {
         && (!('passengerComment' in data) || (data.passengerComment is string && data.passengerComment.size() <= 300))
         && (!('courierType' in data) || (data.courierType is string && data.courierType.size() <= 80))
         && (!('courierSize' in data) || data.courierSize in ['Small', 'Medium', 'Large'])
+        && (!('courierRecipientName' in data) || (data.courierRecipientName is string && data.courierRecipientName.size() <= 80))
+        && (!('courierFragile' in data) || data.courierFragile is bool)
         && (!('intercityMode' in data) || data.intercityMode in ['private', 'shared'])
         && (!('intercitySeats' in data) || (data.intercitySeats is number && data.intercitySeats >= 1 && data.intercitySeats <= 8))
         && (!('promoCode' in data) || (data.promoCode is string && data.promoCode.size() <= 24))
@@ -367,6 +369,15 @@ service cloud.firestore {
             && existing().status == 'Approved'
             && incoming().status == existing().status
             && incoming().diff(existing()).affectedKeys().hasOnly(['isOnline', 'x', 'y', 'totalTrips', 'updatedAt'])
+          ) ||
+          (
+            isOwner(driverId)
+            && existing().status == 'Rejected'
+            && incoming().status == 'Pending'
+            && incoming().isOnline == false
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'name', 'city', 'vehicleType', 'vehicleModel', 'plateNumber', 'photo', 'status', 'isOnline', 'updatedAt'
+            ])
           )
         );
       allow delete: if isAdmin() && isValidId(driverId);

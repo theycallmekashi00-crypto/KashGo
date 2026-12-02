@@ -18,14 +18,15 @@ import {
   VehicleType,
   WalletTransaction,
 } from '../types';
-import { calculateDistanceKm } from '../utils/helpers';
-import { computeSuggestedFare, DRIVER_AVATARS, KASHMIR_PLACES } from '../data/mockData';
+import { AJK_ROAD_NODES, calculateDistanceKm } from '../utils/helpers';
+import { computeSuggestedFare, DRIVER_AVATARS } from '../data/mockData';
 import { auth } from '../firebase';
 import {
   isLiveCloudUser,
   syncAcceptOfferToCloud,
   syncAdminDriverStatusToCloud,
   syncAdminPassengerStatusToCloud,
+  syncAdminSettlePayoutToCloud,
   syncAnnouncementToCloud,
   syncCancelRideToCloud,
   syncChatMessageToCloud,
@@ -45,7 +46,35 @@ import {
   syncSOSToCloud,
   syncSubmitOfferToCloud,
   syncTicketToCloud,
+  syncUpdateDriverPositionToCloud,
+  syncUpdatePassengerProfileToCloud,
 } from './firebaseSync';
+
+type CloudErrorListener = (message: string) => void;
+const cloudErrorListeners = new Set<CloudErrorListener>();
+
+export function subscribeCloudSyncErrors(listener: CloudErrorListener): () => void {
+  cloudErrorListeners.add(listener);
+  return () => {
+    cloudErrorListeners.delete(listener);
+  };
+}
+
+function extractReadableCloudError(err: unknown): string {
+  const raw = err instanceof Error ? err.message : String(err);
+  try {
+    const parsed = JSON.parse(raw) as { error?: string; path?: string };
+    if (parsed?.error) {
+      if (parsed.error.toLowerCase().includes('permission')) {
+        return `Database permission denied (${parsed.path || 'sync'}). Please check your sign-in or approval status.`;
+      }
+      return parsed.error;
+    }
+  } catch {
+    // Plain error message
+  }
+  return raw || 'Cloud sync failed. Please check your connection and try again.';
+}
 
 const pendingCloudTasks = new Map<string, number>();
 function scheduleCloudSync(key: string, task: () => Promise<void>): void {
@@ -54,8 +83,9 @@ function scheduleCloudSync(key: string, task: () => Promise<void>): void {
   if (existing) window.clearTimeout(existing);
   const timer = window.setTimeout(() => {
     pendingCloudTasks.delete(key);
-    void task().catch(() => {
-      // Handled by handleFirestoreError logging
+    void task().catch((err) => {
+      const msg = extractReadableCloudError(err);
+      cloudErrorListeners.forEach((fn) => fn(msg));
     });
   }, 30);
   pendingCloudTasks.set(key, timer);
@@ -288,7 +318,7 @@ export function acceptOffer(
               status: 'driver_arriving',
               driverId: offer.driverId,
               driverName: offer.driverName,
-              driverPhone: driver?.phone || '0345-5100001',
+              driverPhone: driver?.phone || '',
               driverPhoto: offer.driverPhoto,
               driverRating: offer.driverRating,
               vehicleModel: offer.vehicleModel,
@@ -718,7 +748,7 @@ export function registerDriver(
 
   setState((prev) => ({
     ...prev,
-    drivers: [newDriver, ...prev.drivers],
+    drivers: [newDriver, ...prev.drivers.filter((d) => d.id !== newDriver.id)],
     activityLogs: [
       makeLog('driver', input.name, `Registered as new ${input.vehicleType} driver in ${input.city} (Pending Approval)`),
       ...prev.activityLogs,
@@ -978,6 +1008,53 @@ export function togglePassengerBlock(
   });
 }
 
+export function updatePassengerProfile(
+  setState: SetKashGoState,
+  passengerId: string,
+  updates: { name: string; phone: string; city: CityName }
+): void {
+  const cleaned = {
+    name: updates.name.trim() || 'KashGo Rider',
+    phone: updates.phone.trim() || '0300-0000000',
+    city: updates.city,
+  };
+  scheduleCloudSync(`psg-profile:${passengerId}`, () =>
+    syncUpdatePassengerProfileToCloud(passengerId, cleaned)
+  );
+  setState((prev) => ({
+    ...prev,
+    passengers: prev.passengers.map((p) =>
+      p.id === passengerId ? { ...p, ...cleaned } : p
+    ),
+  }));
+}
+
+export function updateDriverGPSPosition(
+  setState: SetKashGoState,
+  driverId: string,
+  lat: number,
+  lng: number
+): void {
+  setState((prev) => {
+    const drv = prev.drivers.find((d) => d.id === driverId);
+    if (!drv) return prev;
+    const base = AJK_ROAD_NODES[drv.city] || AJK_ROAD_NODES.Muzaffarabad;
+    const x = Math.min(95, Math.max(5, 50 + (lng - base.lng) / 0.00046));
+    const y = Math.min(95, Math.max(5, 50 - (lat - base.lat) / 0.00042));
+
+    if (drv.status === 'Approved') {
+      scheduleCloudSync(`drv-gps:${driverId}`, () =>
+        syncUpdateDriverPositionToCloud(driverId, x, y)
+      );
+    }
+
+    return {
+      ...prev,
+      drivers: prev.drivers.map((d) => (d.id === driverId ? { ...d, x, y } : d)),
+    };
+  });
+}
+
 export function triggerSOS(
   setState: SetKashGoState,
   payload: {
@@ -1109,10 +1186,31 @@ export function settleDriverPayout(
   driverId: string,
   adminName = 'Super Admin'
 ): void {
+  const now = new Date().toISOString();
   setState((prev) => {
     const drv = prev.drivers.find((d) => d.id === driverId);
     if (!drv) return prev;
     const settledAmount = drv.walletBalance;
+    const txId = `wtx-${Date.now()}-${Math.floor(Math.random() * 999)}`;
+    const settleTx: WalletTransaction | null =
+      settledAmount !== 0
+        ? {
+            id: txId,
+            driverId,
+            driverName: drv.name,
+            type: 'admin_adjustment',
+            method: 'cash_office',
+            amount: -settledAmount,
+            balanceAfter: 0,
+            note: `Payout settled (${settledAmount})`,
+            createdAt: now,
+          }
+        : null;
+
+    scheduleCloudSync(`settle:${driverId}`, () =>
+      syncAdminSettlePayoutToCloud(driverId, drv.name, settledAmount, txId)
+    );
+
     return {
       ...prev,
       drivers: prev.drivers.map((d) =>
@@ -1121,6 +1219,9 @@ export function settleDriverPayout(
       rides: prev.rides.map((r) =>
         r.driverId === driverId && r.status === 'completed' ? { ...r, payoutSettled: true } : r
       ),
+      walletTransactions: settleTx
+        ? [settleTx, ...prev.walletTransactions]
+        : prev.walletTransactions,
       activityLogs: [
         makeLog('payment', adminName, `Settled wallet payout Rs. ${settledAmount} to ${drv.name}`),
         ...prev.activityLogs,
@@ -1215,66 +1316,4 @@ export function sendAnnouncement(
       ...prev.activityLogs,
     ],
   }));
-}
-
-// Simulation helpers for Admin Panel
-export function simulateRandomRide(setState: SetKashGoState, state: KashGoState): void {
-  const activePassengers = state.passengers.filter((p) => p.status === 'Active');
-  const passenger = activePassengers[Math.floor(Math.random() * activePassengers.length)];
-  const cityPlaces = KASHMIR_PLACES.filter((p) => p.city === passenger.city);
-  const pickup = cityPlaces[0] || KASHMIR_PLACES[0];
-  const dropoff = cityPlaces[Math.min(cityPlaces.length - 1, 2)] || KASHMIR_PLACES[4];
-  const types: VehicleType[] = ['bike', 'rickshaw', 'car', 'ac_car'];
-  const vehicleType = types[Math.floor(Math.random() * types.length)];
-  const dist = calculateDistanceKm(pickup, dropoff);
-  const suggested = computeSuggestedFare(dist, vehicleType, state.pricing);
-
-  createRideRequest(setState, {
-    passenger,
-    pickup,
-    dropoff,
-    vehicleType,
-    offeredFare: suggested,
-    paymentMethod: 'cash',
-  });
-}
-
-export function simulateRandomSOS(setState: SetKashGoState, state: KashGoState): void {
-  const activeRide =
-    state.rides.find((r) => r.status === 'in_progress' || r.status === 'driver_arriving') ||
-    state.rides[0];
-  triggerSOS(setState, {
-    rideId: activeRide.id,
-    triggeredBy: 'passenger',
-    passengerName: activeRide.passengerName,
-    passengerPhone: activeRide.passengerPhone,
-    driverName: activeRide.driverName || 'Tariq Mahmood',
-    driverPhone: activeRide.driverPhone || '0345-5100001',
-    city: activeRide.city,
-    locationLabel: `Near ${activeRide.pickup.name}, ${activeRide.city}`,
-    x: activeRide.pickup.x,
-    y: activeRide.pickup.y,
-  });
-}
-
-export function simulateRandomDriverSignup(setState: SetKashGoState): void {
-  const sampleNames = ['Arsalan Mughal', 'Zain Abbasi', 'Sohaib Kiyani', 'Noman Mir'];
-  const cities: CityName[] = ['Muzaffarabad', 'Mirpur', 'Kotli', 'Bagh', 'Rawalakot'];
-  const models = ['Suzuki Alto VXR', 'Honda City', 'Honda CD-70', 'Sazgar Rickshaw'];
-  const types: VehicleType[] = ['car', 'ac_car', 'bike', 'rickshaw'];
-  const idx = Math.floor(Math.random() * sampleNames.length);
-  const city = cities[Math.floor(Math.random() * cities.length)];
-
-  registerDriver(setState, {
-    name: sampleNames[idx],
-    cnic: `82201-${Math.floor(1000000 + Math.random() * 8999999)}-1`,
-    phone: `0345-${Math.floor(1000000 + Math.random() * 8999999)}`,
-    city,
-    vehicleType: types[idx],
-    vehicleModel: models[idx],
-    plateNumber: `${city.slice(0, 3).toUpperCase()}-${Math.floor(1000 + Math.random() * 8999)}`,
-    licenseDoc: `AJK-DL-${Math.floor(10000 + Math.random() * 89999)}`,
-    vehicleDoc: `AJK-REG-${Math.floor(1000 + Math.random() * 8999)}`,
-    photo: DRIVER_AVATARS[idx % DRIVER_AVATARS.length],
-  });
 }

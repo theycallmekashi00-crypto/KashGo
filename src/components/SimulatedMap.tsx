@@ -24,6 +24,16 @@ import {
   resolveRoadNode,
 } from '../utils/helpers';
 
+export interface MapHeatmapPoint {
+  id?: string;
+  lat: number;
+  lng: number;
+  weight: number;
+  count?: number;
+  label?: string;
+  town?: string;
+}
+
 interface SimulatedMapProps {
   city?: CityName;
   town?: string;
@@ -38,6 +48,10 @@ interface SimulatedMapProps {
   activeRides?: Ride[];
   sosAlerts?: SOSAlert[];
   places?: Place[];
+  heatmapPoints?: MapHeatmapPoint[];
+  showHeatmap?: boolean;
+  fitHeatmapBounds?: boolean;
+  onSelectHeatmapPoint?: (point: MapHeatmapPoint) => void;
   heightClass?: string;
   onSelectPlace?: (place: Place) => void;
   onPickCoordinates?: (coords: {
@@ -134,6 +148,135 @@ function interpolatePolyline(
   return points[points.length - 1];
 }
 
+const HEATMAP_PALETTE_LUT: Uint8ClampedArray = (() => {
+  const lut = new Uint8ClampedArray(256 * 4);
+  const stops: Array<{ pos: number; r: number; g: number; b: number }> = [
+    { pos: 0.0, r: 16, g: 185, b: 129 },   // Emerald (#10B981)
+    { pos: 0.42, r: 245, g: 158, b: 11 },  // Amber (#F59E0B)
+    { pos: 0.72, r: 249, g: 115, b: 22 },  // Orange (#F97316)
+    { pos: 1.0, r: 220, g: 38, b: 38 },    // Crimson (#DC2626)
+  ];
+
+  for (let i = 0; i < 256; i++) {
+    const t = i / 255;
+    let lo = stops[0];
+    let hi = stops[stops.length - 1];
+    for (let s = 0; s < stops.length - 1; s++) {
+      if (t >= stops[s].pos && t <= stops[s + 1].pos) {
+        lo = stops[s];
+        hi = stops[s + 1];
+        break;
+      }
+    }
+    const span = Math.max(0.0001, hi.pos - lo.pos);
+    const local = (t - lo.pos) / span;
+    const idx = i * 4;
+    lut[idx] = Math.round(lo.r + (hi.r - lo.r) * local);
+    lut[idx + 1] = Math.round(lo.g + (hi.g - lo.g) * local);
+    lut[idx + 2] = Math.round(lo.b + (hi.b - lo.b) * local);
+    lut[idx + 3] = i < 10 ? 0 : Math.min(215, Math.round(Math.pow(t, 0.72) * 215));
+  }
+  return lut;
+})();
+
+class HeatmapCanvasOverlay extends L.Layer {
+  private canvas: HTMLCanvasElement | null = null;
+  private points: MapHeatmapPoint[] = [];
+  private attachedMap: L.Map | null = null;
+
+  setPoints(nextPoints: MapHeatmapPoint[]): void {
+    this.points = nextPoints;
+    this.redraw();
+  }
+
+  onAdd(map: L.Map): this {
+    this.attachedMap = map;
+    const canvas = L.DomUtil.create('canvas', 'leaflet-heatmap-layer') as HTMLCanvasElement;
+    canvas.style.position = 'absolute';
+    canvas.style.pointerEvents = 'none';
+    canvas.style.zIndex = '220';
+    this.canvas = canvas;
+    map.getPanes().overlayPane.appendChild(canvas);
+    map.on('moveend zoomend viewreset resize', this.redraw, this);
+    this.redraw();
+    return this;
+  }
+
+  onRemove(map: L.Map): this {
+    map.off('moveend zoomend viewreset resize', this.redraw, this);
+    if (this.canvas && this.canvas.parentNode) {
+      this.canvas.parentNode.removeChild(this.canvas);
+    }
+    this.canvas = null;
+    this.attachedMap = null;
+    return this;
+  }
+
+  private redraw = (): void => {
+    const map = this.attachedMap;
+    const canvas = this.canvas;
+    if (!map || !canvas) return;
+
+    const size = map.getSize();
+    if (size.x <= 0 || size.y <= 0) return;
+
+    const topLeft = map.containerPointToLayerPoint([0, 0]);
+    L.DomUtil.setPosition(canvas, topLeft);
+    if (canvas.width !== size.x) canvas.width = size.x;
+    if (canvas.height !== size.y) canvas.height = size.y;
+
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    if (!ctx) return;
+    ctx.clearRect(0, 0, size.x, size.y);
+
+    if (this.points.length === 0) return;
+
+    const zoom = map.getZoom();
+    const radius = Math.max(22, Math.min(54, Math.round(20 + (zoom - 9) * 3.8)));
+
+    const offscreen = document.createElement('canvas');
+    offscreen.width = size.x;
+    offscreen.height = size.y;
+    const octx = offscreen.getContext('2d', { willReadFrequently: true });
+    if (!octx) return;
+
+    for (const pt of this.points) {
+      const cp = map.latLngToContainerPoint([pt.lat, pt.lng]);
+      if (
+        cp.x < -radius ||
+        cp.y < -radius ||
+        cp.x > size.x + radius ||
+        cp.y > size.y + radius
+      ) {
+        continue;
+      }
+      const w = Math.max(0.2, Math.min(1, pt.weight));
+      const grad = octx.createRadialGradient(cp.x, cp.y, 0, cp.x, cp.y, radius);
+      grad.addColorStop(0, `rgba(0, 0, 0, ${0.42 + w * 0.54})`);
+      grad.addColorStop(0.45, `rgba(0, 0, 0, ${0.18 + w * 0.34})`);
+      grad.addColorStop(1, 'rgba(0, 0, 0, 0)');
+      octx.fillStyle = grad;
+      octx.beginPath();
+      octx.arc(cp.x, cp.y, radius, 0, Math.PI * 2);
+      octx.fill();
+    }
+
+    const img = octx.getImageData(0, 0, size.x, size.y);
+    const data = img.data;
+    for (let i = 0; i < data.length; i += 4) {
+      const alpha = data[i + 3];
+      if (alpha > 0) {
+        const lutIdx = alpha * 4;
+        data[i] = HEATMAP_PALETTE_LUT[lutIdx];
+        data[i + 1] = HEATMAP_PALETTE_LUT[lutIdx + 1];
+        data[i + 2] = HEATMAP_PALETTE_LUT[lutIdx + 2];
+        data[i + 3] = HEATMAP_PALETTE_LUT[lutIdx + 3];
+      }
+    }
+    ctx.putImageData(img, 0, 0);
+  };
+}
+
 export const SimulatedMap: React.FC<SimulatedMapProps> = ({
   city = 'Muzaffarabad',
   town,
@@ -148,6 +291,10 @@ export const SimulatedMap: React.FC<SimulatedMapProps> = ({
   activeRides = [],
   sosAlerts = [],
   places = [],
+  heatmapPoints = [],
+  showHeatmap = false,
+  fitHeatmapBounds = false,
+  onSelectHeatmapPoint,
   heightClass = 'h-56',
   onSelectPlace,
   onPickCoordinates,
@@ -170,6 +317,8 @@ export const SimulatedMap: React.FC<SimulatedMapProps> = ({
   const satelliteTileRef = useRef<L.TileLayer | null>(null);
 
   const stopsLayerRef = useRef<L.LayerGroup | null>(null);
+  const heatmapOverlayRef = useRef<HeatmapCanvasOverlay | null>(null);
+  const heatmapMarkersLayerRef = useRef<L.LayerGroup | null>(null);
   const routeLayerRef = useRef<L.LayerGroup | null>(null);
   const driversLayerRef = useRef<L.LayerGroup | null>(null);
   const sosLayerRef = useRef<L.LayerGroup | null>(null);
@@ -201,6 +350,7 @@ export const SimulatedMap: React.FC<SimulatedMapProps> = ({
     onPickCoordinates,
     onConfirmPinnedPlace,
     onSelectPlace,
+    onSelectHeatmapPoint,
   });
   latestPropsRef.current = {
     pinMode,
@@ -210,6 +360,7 @@ export const SimulatedMap: React.FC<SimulatedMapProps> = ({
     onPickCoordinates,
     onConfirmPinnedPlace,
     onSelectPlace,
+    onSelectHeatmapPoint,
   };
 
   const resolvePinAtCenter = (center: { lat: number; lng: number }) => {
@@ -436,6 +587,8 @@ export const SimulatedMap: React.FC<SimulatedMapProps> = ({
     satelliteTileRef.current = satelliteLayer;
 
     stopsLayerRef.current = L.layerGroup().addTo(map);
+    heatmapOverlayRef.current = new HeatmapCanvasOverlay().addTo(map);
+    heatmapMarkersLayerRef.current = L.layerGroup().addTo(map);
     driversLayerRef.current = L.layerGroup().addTo(map);
     routeLayerRef.current = L.layerGroup().addTo(map);
     sosLayerRef.current = L.layerGroup().addTo(map);
@@ -584,12 +737,27 @@ export const SimulatedMap: React.FC<SimulatedMapProps> = ({
       return;
     }
 
+    if (fitHeatmapBounds && showHeatmap && heatmapPoints.length > 0) {
+      const hmKey = `hm:${heatmapPoints.map((p) => `${p.lat.toFixed(3)},${p.lng.toFixed(3)}`).join('|')}`;
+      if (lastCameraKeyRef.current !== hmKey) {
+        lastCameraKeyRef.current = hmKey;
+        map.stop();
+        if (heatmapPoints.length === 1) {
+          map.flyTo([heatmapPoints[0].lat, heatmapPoints[0].lng], 14, { duration: 0.55 });
+        } else {
+          const bounds = L.latLngBounds(heatmapPoints.map((p) => [p.lat, p.lng] as [number, number]));
+          map.fitBounds(bounds, { padding: [44, 44], maxZoom: 14, animate: true });
+        }
+      }
+      return;
+    }
+
     const townKey = `town:${displayTown}:${displayCity}`;
     if (lastCameraKeyRef.current !== townKey) {
       lastCameraKeyRef.current = townKey;
       const center = getTownCenterLatLng(displayTown, displayCity);
       map.stop();
-      map.flyTo([center.lat, center.lng], 15, { duration: 0.55 });
+      map.flyTo([center.lat, center.lng], fitHeatmapBounds ? 9 : 15, { duration: 0.55 });
     }
   }, [
     highlightedPlace?.id,
@@ -603,6 +771,9 @@ export const SimulatedMap: React.FC<SimulatedMapProps> = ({
     displayTown,
     displayCity,
     pinMode,
+    fitHeatmapBounds,
+    showHeatmap,
+    heatmapPoints,
   ]);
 
   // Render town hubs (when zoomed out) and visible local street/gali/POI stops
@@ -823,6 +994,50 @@ export const SimulatedMap: React.FC<SimulatedMapProps> = ({
       });
   }, [sosAlerts]);
 
+  // Render thermal pickup demand heatmap overlay + interactive hotspot count badges
+  useEffect(() => {
+    const map = mapRef.current;
+    const overlay = heatmapOverlayRef.current;
+    const markersLayer = heatmapMarkersLayerRef.current;
+    if (!map || !overlay || !markersLayer) return;
+
+    markersLayer.clearLayers();
+    if (!showHeatmap || heatmapPoints.length === 0) {
+      overlay.setPoints([]);
+      return;
+    }
+
+    overlay.setPoints(heatmapPoints);
+
+    heatmapPoints.slice(0, 35).forEach((pt) => {
+      const count = pt.count ?? Math.max(1, Math.round(pt.weight * 10));
+      const bg =
+        pt.weight >= 0.7
+          ? '#DC2626'
+          : pt.weight >= 0.35
+          ? '#D97706'
+          : '#16A34A';
+      const titleText = pt.label
+        ? `${pt.label}${pt.town ? ` · ${pt.town}` : ''} (${count})`
+        : `${count} requests`;
+
+      const icon = L.divIcon({
+        className: 'kashgo-div-icon',
+        iconSize: [0, 0],
+        iconAnchor: [0, 0],
+        html: `<button type="button" title="${escapeHtml(titleText)}" style="transform:translate(-50%,-50%);background:${bg};" class="h-6 min-w-6 px-1.5 rounded-full text-white text-[10px] font-mono font-bold border-2 border-white shadow-md flex items-center justify-center whitespace-nowrap cursor-pointer hover:scale-110 transition-transform">${count}</button>`,
+      });
+      const marker = L.marker([pt.lat, pt.lng], { icon, zIndexOffset: 380 });
+      marker.on('click', (e) => {
+        L.DomEvent.stopPropagation(e);
+        map.stop();
+        map.flyTo([pt.lat, pt.lng], Math.max(14, Math.round(map.getZoom())), { duration: 0.45 });
+        latestPropsRef.current.onSelectHeatmapPoint?.(pt);
+      });
+      marker.addTo(markersLayer);
+    });
+  }, [showHeatmap, heatmapPoints]);
+
   const handleResetView = () => {
     const map = mapRef.current;
     if (!map) return;
@@ -838,8 +1053,17 @@ export const SimulatedMap: React.FC<SimulatedMapProps> = ({
       map.flyTo([ll.lat, ll.lng], 15, { duration: 0.55 });
       return;
     }
+    if (fitHeatmapBounds && showHeatmap && heatmapPoints.length > 0) {
+      if (heatmapPoints.length === 1) {
+        map.flyTo([heatmapPoints[0].lat, heatmapPoints[0].lng], 14, { duration: 0.55 });
+      } else {
+        const bounds = L.latLngBounds(heatmapPoints.map((p) => [p.lat, p.lng] as [number, number]));
+        map.fitBounds(bounds, { padding: [44, 44], maxZoom: 14, animate: true });
+      }
+      return;
+    }
     const center = getTownCenterLatLng(displayTown, displayCity);
-    map.flyTo([center.lat, center.lng], 15, { duration: 0.55 });
+    map.flyTo([center.lat, center.lng], fitHeatmapBounds ? 9 : 15, { duration: 0.55 });
   };
 
   const routeDistanceKm =
@@ -859,7 +1083,7 @@ export const SimulatedMap: React.FC<SimulatedMapProps> = ({
       {/* Town / Intercity watermark label */}
       <div
         onClick={(e) => e.stopPropagation()}
-        className="absolute top-2.5 left-3 z-[1000] inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white/95 dark:bg-slate-900/95 backdrop-blur-sm border border-slate-200/80 dark:border-slate-700 text-[11px] font-semibold text-slate-700 dark:text-slate-200 shadow-xs max-w-[64%] truncate"
+        className="absolute top-2 left-2.5 z-[1000] inline-flex items-center gap-1 sm:gap-1.5 px-2 sm:px-2.5 py-1 rounded-lg bg-white/95 dark:bg-slate-900/95 backdrop-blur-sm border border-slate-200/80 dark:border-slate-700 text-[10px] sm:text-[11px] font-semibold text-slate-700 dark:text-slate-200 shadow-xs max-w-[46%] sm:max-w-[60%] truncate"
       >
         <Navigation className="w-3 h-3 text-[#16A34A] shrink-0" />
         {pinMode && pinCandidate ? (
@@ -888,12 +1112,12 @@ export const SimulatedMap: React.FC<SimulatedMapProps> = ({
       {showRecenter && (
         <div
           onClick={(e) => e.stopPropagation()}
-          className="absolute top-2.5 right-3 z-[1000] flex items-center gap-1"
+          className="absolute top-2 right-2.5 z-[1000] flex items-center gap-1"
         >
           <button
             type="button"
             onClick={() => setMapLayer((prev) => (prev === 'street' ? 'satellite' : 'street'))}
-            className={`h-7 px-2 rounded-lg backdrop-blur-sm border flex items-center gap-1 text-[10px] font-bold cursor-pointer ${
+            className={`h-8 sm:h-7 px-2 rounded-lg backdrop-blur-sm border flex items-center gap-1 text-[10px] font-bold cursor-pointer ${
               mapLayer === 'satellite'
                 ? 'bg-[#16A34A] text-white border-[#16A34A]'
                 : 'bg-white/95 dark:bg-slate-900/95 text-slate-700 dark:text-slate-200 border-slate-200/80 dark:border-slate-700 hover:bg-white dark:hover:bg-slate-800'
@@ -901,7 +1125,7 @@ export const SimulatedMap: React.FC<SimulatedMapProps> = ({
             title={mapLayer === 'street' ? 'Switch to Satellite view' : 'Switch to Street & Gali map'}
             aria-label="Toggle map layer"
           >
-            <Layers className="w-3 h-3" />
+            <Layers className="w-4 h-4 sm:w-3.5 sm:h-3.5" />
             <span className="hidden sm:inline">
               {mapLayer === 'street' ? 'Sat' : 'Map'}
             </span>
@@ -909,29 +1133,29 @@ export const SimulatedMap: React.FC<SimulatedMapProps> = ({
           <button
             type="button"
             onClick={() => mapRef.current?.zoomIn(1)}
-            className="w-7 h-7 rounded-lg bg-white/95 dark:bg-slate-900/95 backdrop-blur-sm border border-slate-200/80 dark:border-slate-700 flex items-center justify-center text-slate-700 dark:text-slate-200 hover:bg-white dark:hover:bg-slate-800 cursor-pointer"
+            className="w-8 h-8 sm:w-7 sm:h-7 rounded-lg bg-white/95 dark:bg-slate-900/95 backdrop-blur-sm border border-slate-200/80 dark:border-slate-700 flex items-center justify-center text-slate-700 dark:text-slate-200 hover:bg-white dark:hover:bg-slate-800 cursor-pointer"
             title="Zoom in (streets & galis)"
             aria-label="Zoom in"
           >
-            <Plus className="w-3.5 h-3.5" />
+            <Plus className="w-4 h-4 sm:w-3.5 sm:h-3.5" />
           </button>
           <button
             type="button"
             onClick={() => mapRef.current?.zoomOut(1)}
-            className="w-7 h-7 rounded-lg bg-white/95 dark:bg-slate-900/95 backdrop-blur-sm border border-slate-200/80 dark:border-slate-700 flex items-center justify-center text-slate-700 dark:text-slate-200 hover:bg-white dark:hover:bg-slate-800 cursor-pointer"
+            className="w-8 h-8 sm:w-7 sm:h-7 rounded-lg bg-white/95 dark:bg-slate-900/95 backdrop-blur-sm border border-slate-200/80 dark:border-slate-700 flex items-center justify-center text-slate-700 dark:text-slate-200 hover:bg-white dark:hover:bg-slate-800 cursor-pointer"
             title="Zoom out"
             aria-label="Zoom out"
           >
-            <Minus className="w-3.5 h-3.5" />
+            <Minus className="w-4 h-4 sm:w-3.5 sm:h-3.5" />
           </button>
           <button
             type="button"
             onClick={handleResetView}
-            className="w-7 h-7 rounded-lg bg-white/95 dark:bg-slate-900/95 backdrop-blur-sm border border-slate-200/80 dark:border-slate-700 flex items-center justify-center text-slate-700 dark:text-slate-200 hover:bg-white dark:hover:bg-slate-800 cursor-pointer"
+            className="w-8 h-8 sm:w-7 sm:h-7 rounded-lg bg-white/95 dark:bg-slate-900/95 backdrop-blur-sm border border-slate-200/80 dark:border-slate-700 flex items-center justify-center text-slate-700 dark:text-slate-200 hover:bg-white dark:hover:bg-slate-800 cursor-pointer"
             title="Center on selected city / route"
             aria-label="Reset map view"
           >
-            <Crosshair className="w-3.5 h-3.5" />
+            <Crosshair className="w-4 h-4 sm:w-3.5 sm:h-3.5" />
           </button>
         </div>
       )}
@@ -944,9 +1168,9 @@ export const SimulatedMap: React.FC<SimulatedMapProps> = ({
             e.stopPropagation();
             onSwitchPinMode('pickup');
           }}
-          className="absolute bottom-2.5 left-3 z-[1000] inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-white/95 dark:bg-slate-900/95 backdrop-blur-sm border border-slate-200 dark:border-slate-700 text-[11px] font-bold text-slate-800 dark:text-slate-100 shadow-md hover:border-[#16A34A] hover:text-[#16A34A] cursor-pointer"
+          className="absolute bottom-2.5 left-2.5 z-[1000] h-8 px-2.5 rounded-xl bg-white/95 dark:bg-slate-900/95 backdrop-blur-sm border border-slate-200 dark:border-slate-700 inline-flex items-center gap-1.5 text-[11px] font-bold text-slate-800 dark:text-slate-100 shadow-md hover:border-[#16A34A] hover:text-[#16A34A] cursor-pointer"
         >
-          <MapPin className="w-3.5 h-3.5 text-[#16A34A]" />
+          <MapPin className="w-3.5 h-3.5 text-[#16A34A] shrink-0" />
           <span>{lang === 'ur' ? 'نقشے سے جگہ چنیں' : 'Pin on Map'}</span>
         </button>
       )}

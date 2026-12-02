@@ -17,17 +17,10 @@ import {
   WalletTransaction,
 } from '../types';
 import {
-  INITIAL_ACTIVITY_LOGS,
   INITIAL_ADMIN_USERS,
   INITIAL_ANNOUNCEMENTS,
-  INITIAL_DRIVERS,
-  INITIAL_PASSENGERS,
   INITIAL_PRICING_SETTINGS,
   INITIAL_PROMOS,
-  INITIAL_RIDES,
-  INITIAL_SOS_ALERTS,
-  INITIAL_TICKETS,
-  INITIAL_WALLET_TRANSACTIONS,
 } from '../data/mockData';
 import { auth, db, googleProvider } from '../firebase';
 import {
@@ -37,6 +30,7 @@ import {
   subscribeLiveCloudData,
   subscribeRideSubcollections,
 } from '../services/firebaseSync';
+import { subscribeCloudSyncErrors } from '../services/api';
 
 export interface KashGoState {
   drivers: Driver[];
@@ -54,7 +48,6 @@ export interface KashGoState {
 
 export interface SessionState {
   activeRole: Role | null;
-  isDemoMode: boolean;
   passengerAuthId: string | null;
   driverAuthId: string | null;
   adminAuthEmail: string | null;
@@ -70,12 +63,14 @@ interface KashGoContextValue {
   firebaseUser: User | null;
   authReady: boolean;
   isCloudConnected: boolean;
+  cloudSyncError: string | null;
+  clearCloudSyncError: () => void;
   signInWithGoogleForRole: (role: Role) => Promise<{ ok: boolean; needsDriverSignup?: boolean; error?: string }>;
   signOutCloud: () => Promise<void>;
   toggleDarkMode: () => void;
   toggleLanguage: () => void;
   setLanguage: (lang: Language) => void;
-  switchRole: (role: Role | null, demo?: boolean) => void;
+  switchRole: (role: Role | null) => void;
 }
 
 const KashGoContext = createContext<KashGoContextValue | undefined>(undefined);
@@ -108,24 +103,23 @@ export function playSOSChime(): void {
 
 export const KashGoProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [state, setState] = useState<KashGoState>({
-    drivers: INITIAL_DRIVERS,
-    passengers: INITIAL_PASSENGERS,
-    rides: INITIAL_RIDES,
-    sosAlerts: INITIAL_SOS_ALERTS,
-    tickets: INITIAL_TICKETS,
+    drivers: [],
+    passengers: [],
+    rides: [],
+    sosAlerts: [],
+    tickets: [],
     pricing: INITIAL_PRICING_SETTINGS,
     promos: INITIAL_PROMOS,
-    announcements: INITIAL_ANNOUNCEMENTS,
+    announcements: [],
     adminUsers: INITIAL_ADMIN_USERS,
-    activityLogs: INITIAL_ACTIVITY_LOGS,
-    walletTransactions: INITIAL_WALLET_TRANSACTIONS,
+    activityLogs: [],
+    walletTransactions: [],
   });
 
   const [session, setSession] = useState<SessionState>({
     activeRole: null,
-    isDemoMode: false,
-    passengerAuthId: 'psg-1',
-    driverAuthId: 'drv-1',
+    passengerAuthId: null,
+    driverAuthId: null,
     adminAuthEmail: null,
     language: 'en',
     darkMode: false,
@@ -133,8 +127,15 @@ export const KashGoProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
   const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState(false);
+  const [cloudSyncError, setCloudSyncError] = useState<string | null>(null);
 
   const isCloudConnected = Boolean(firebaseUser && firebaseUser.emailVerified);
+
+  useEffect(() => {
+    return subscribeCloudSyncErrors((msg) => {
+      setCloudSyncError(msg);
+    });
+  }, []);
 
   // Listen to Firebase Auth state
   useEffect(() => {
@@ -158,82 +159,73 @@ export const KashGoProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   useEffect(() => {
     if (!authReady || !firebaseUser || !firebaseUser.emailVerified) return;
 
-    const isAdminUser = firebaseUser.email?.toLowerCase() === ADMIN_BOOTSTRAP_EMAIL;
-    if (isAdminUser) {
-      void seedCloudDefaultsIfNeeded(
-        INITIAL_PRICING_SETTINGS,
-        INITIAL_PROMOS,
-        INITIAL_ANNOUNCEMENTS
-      );
-    }
+    let cancelled = false;
+    let unsubCloud: (() => void) | null = null;
 
-    const unsub = subscribeLiveCloudData(firebaseUser.uid, isAdminUser, {
-      onPricing: (pricing) => setState((prev) => ({ ...prev, pricing })),
-      onPromos: (cloudPromos) =>
-        setState((prev) => {
-          const merged = [...cloudPromos];
-          prev.promos.forEach((p) => {
-            if (!merged.some((cp) => cp.code === p.code)) merged.push(p);
-          });
-          return { ...prev, promos: merged };
-        }),
-      onAnnouncements: (cloudAnns) =>
-        setState((prev) => ({ ...prev, announcements: cloudAnns })),
-      onPassengers: (cloudPassengers) =>
-        setState((prev) => {
-          const map = new Map(prev.passengers.map((p) => [p.id, p]));
-          cloudPassengers.forEach((cp) => map.set(cp.id, cp));
-          return { ...prev, passengers: Array.from(map.values()) };
-        }),
-      onDrivers: (cloudDrivers) =>
-        setState((prev) => {
-          const map = new Map(prev.drivers.map((d) => [d.id, d]));
-          cloudDrivers.forEach((cd) => map.set(cd.id, cd));
-          return { ...prev, drivers: Array.from(map.values()) };
-        }),
-      onRides: (cloudRides) =>
-        setState((prev) => {
-          const map = new Map(prev.rides.map((r) => [r.id, r]));
-          cloudRides.forEach((cr) => {
-            const existing = map.get(cr.id);
-            map.set(cr.id, {
-              ...cr,
-              offers: existing?.offers?.length ? existing.offers : cr.offers,
-              chatMessages: existing?.chatMessages?.length
-                ? existing.chatMessages
-                : cr.chatMessages,
-              timeline:
-                existing?.timeline && existing.timeline.length > cr.timeline.length
-                  ? existing.timeline
-                  : cr.timeline,
+    const startListeners = async () => {
+      let isAdminUser = firebaseUser.email?.toLowerCase() === ADMIN_BOOTSTRAP_EMAIL;
+      if (!isAdminUser) {
+        try {
+          const adminSnap = await getDoc(doc(db, 'admins', firebaseUser.uid));
+          isAdminUser = adminSnap.exists();
+        } catch {
+          isAdminUser = false;
+        }
+      }
+      if (cancelled) return;
+
+      if (isAdminUser) {
+        void seedCloudDefaultsIfNeeded(
+          INITIAL_PRICING_SETTINGS,
+          INITIAL_PROMOS,
+          INITIAL_ANNOUNCEMENTS
+        );
+      }
+
+      unsubCloud = subscribeLiveCloudData(firebaseUser.uid, isAdminUser, {
+        onPricing: (pricing) => setState((prev) => ({ ...prev, pricing })),
+        onPromos: (cloudPromos) =>
+          setState((prev) => ({ ...prev, promos: cloudPromos })),
+        onAnnouncements: (cloudAnns) =>
+          setState((prev) => ({ ...prev, announcements: cloudAnns })),
+        onPassengers: (cloudPassengers) =>
+          setState((prev) => ({ ...prev, passengers: cloudPassengers })),
+        onDrivers: (cloudDrivers) =>
+          setState((prev) => ({ ...prev, drivers: cloudDrivers })),
+        onRides: (cloudRides) =>
+          setState((prev) => {
+            const prevMap = new Map(prev.rides.map((r) => [r.id, r]));
+            const nextRides = cloudRides.map((cr) => {
+              const existing = prevMap.get(cr.id);
+              return {
+                ...cr,
+                offers: existing?.offers?.length ? existing.offers : cr.offers,
+                chatMessages: existing?.chatMessages?.length
+                  ? existing.chatMessages
+                  : cr.chatMessages,
+                timeline:
+                  existing?.timeline && existing.timeline.length > cr.timeline.length
+                    ? existing.timeline
+                    : cr.timeline,
+              };
             });
-          });
-          const list = Array.from(map.values()).sort(
-            (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
-          );
-          return { ...prev, rides: list };
-        }),
-      onWalletTransactions: (cloudTx) =>
-        setState((prev) => {
-          const map = new Map(prev.walletTransactions.map((t) => [t.id, t]));
-          cloudTx.forEach((ct) => map.set(ct.id, ct));
-          return { ...prev, walletTransactions: Array.from(map.values()) };
-        }),
-      onSOS: (cloudAlerts) =>
-        setState((prev) => {
-          const map = new Map(prev.sosAlerts.map((a) => [a.id, a]));
-          cloudAlerts.forEach((ca) => map.set(ca.id, ca));
-          return { ...prev, sosAlerts: Array.from(map.values()) };
-        }),
-      onTickets: (cloudTickets) =>
-        setState((prev) => {
-          const map = new Map(prev.tickets.map((tk) => [tk.id, tk]));
-          cloudTickets.forEach((ct) => map.set(ct.id, ct));
-          return { ...prev, tickets: Array.from(map.values()) };
-        }),
-    });
+            return { ...prev, rides: nextRides };
+          }),
+        onWalletTransactions: (cloudTx) =>
+          setState((prev) => ({ ...prev, walletTransactions: cloudTx })),
+        onSOS: (cloudAlerts) =>
+          setState((prev) => ({ ...prev, sosAlerts: cloudAlerts })),
+        onTickets: (cloudTickets) =>
+          setState((prev) => ({ ...prev, tickets: cloudTickets })),
+      });
+    };
 
-    return () => unsub();
+    void startListeners();
+
+    return () => {
+      cancelled = true;
+      unsubCloud?.();
+    };
   }, [authReady, firebaseUser]);
 
   // Real-time subcollection listeners (offers + chat messages) for active/searching cloud rides
@@ -309,8 +301,13 @@ export const KashGoProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     role: Role
   ): Promise<{ ok: boolean; needsDriverSignup?: boolean; error?: string }> => {
     try {
-      const result = await signInWithPopup(auth, googleProvider);
-      const user = result.user;
+      const current = auth.currentUser;
+      const canReuseCurrent =
+        Boolean(current && current.emailVerified) &&
+        (role !== 'admin' || current?.email?.toLowerCase() === ADMIN_BOOTSTRAP_EMAIL);
+      const user = canReuseCurrent
+        ? current!
+        : (await signInWithPopup(auth, googleProvider)).user;
 
       if (!user.emailVerified) {
         return { ok: false, error: 'Google account email must be verified.' };
@@ -337,7 +334,6 @@ export const KashGoProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           ...s,
           adminAuthEmail: user.email || ADMIN_BOOTSTRAP_EMAIL,
           activeRole: 'admin',
-          isDemoMode: false,
         }));
         return { ok: true };
       }
@@ -353,7 +349,6 @@ export const KashGoProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           ...s,
           passengerAuthId: user.uid,
           activeRole: 'passenger',
-          isDemoMode: false,
         }));
         return { ok: true };
       }
@@ -371,7 +366,6 @@ export const KashGoProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         ...s,
         driverAuthId: user.uid,
         activeRole: 'driver',
-        isDemoMode: false,
       }));
       return { ok: true, needsDriverSignup: !hasDriverProfile };
     } catch (error) {
@@ -387,9 +381,8 @@ export const KashGoProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     setSession((s) => ({
       ...s,
       activeRole: null,
-      isDemoMode: false,
-      passengerAuthId: 'psg-1',
-      driverAuthId: 'drv-1',
+      passengerAuthId: null,
+      driverAuthId: null,
       adminAuthEmail: null,
     }));
   };
@@ -411,38 +404,19 @@ export const KashGoProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     root.lang = session.language;
   }, [session.language]);
 
-  // Gently drift online driver positions every 3.5 seconds so live maps feel alive
-  useEffect(() => {
-    const interval = setInterval(() => {
-      setState((prev) => ({
-        ...prev,
-        drivers: prev.drivers.map((d, i) => {
-          if (!d.isOnline) return d;
-          const dx = ((i % 2 === 0 ? 1 : -1) * ((Date.now() / 1000 + i) % 3 - 1)) * 0.8;
-          const dy = ((i % 3 === 0 ? -1 : 1) * ((Date.now() / 1200 + i) % 3 - 1)) * 0.8;
-          return {
-            ...d,
-            x: Math.min(90, Math.max(10, d.x + dx)),
-            y: Math.min(88, Math.max(12, d.y + dy)),
-          };
-        }),
-      }));
-    }, 3500);
-    return () => clearInterval(interval);
-  }, []);
-
   const toggleDarkMode = () => setSession((s) => ({ ...s, darkMode: !s.darkMode }));
   const toggleLanguage = () =>
     setSession((s) => ({ ...s, language: s.language === 'en' ? 'ur' : 'en' }));
   const setLanguage = (language: Language) => setSession((s) => ({ ...s, language }));
 
-  const switchRole = (role: Role | null, demo = false) => {
+  const switchRole = (role: Role | null) => {
     setSession((s) => ({
       ...s,
       activeRole: role,
-      isDemoMode: demo,
     }));
   };
+
+  const clearCloudSyncError = () => setCloudSyncError(null);
 
   const value = useMemo(
     () => ({
@@ -453,6 +427,8 @@ export const KashGoProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       firebaseUser,
       authReady,
       isCloudConnected,
+      cloudSyncError,
+      clearCloudSyncError,
       signInWithGoogleForRole,
       signOutCloud,
       toggleDarkMode,
@@ -460,7 +436,7 @@ export const KashGoProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       setLanguage,
       switchRole,
     }),
-    [state, session, firebaseUser, authReady, isCloudConnected]
+    [state, session, firebaseUser, authReady, isCloudConnected, cloudSyncError]
   );
 
   return <KashGoContext.Provider value={value}>{children}</KashGoContext.Provider>;

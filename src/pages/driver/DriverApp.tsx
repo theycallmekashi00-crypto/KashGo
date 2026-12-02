@@ -1,6 +1,7 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  ArrowLeftRight,
   Car,
   CheckCircle2,
   Clock,
@@ -17,7 +18,6 @@ import {
   Navigation,
   Package,
   Phone,
-  PhoneCall,
   Power,
   Send,
   ShieldAlert,
@@ -40,12 +40,19 @@ import {
   toggleDriverOnline,
   topUpDriverWallet,
   triggerSOS,
+  updateDriverGPSPosition,
   updateRideStatus,
 } from '../../services/api';
 import { DRIVER_AVATARS, KASHMIR_PLACES } from '../../data/mockData';
 import { PWAInstallButton } from '../../components/PWAInstallButton';
 import { CityName, Ride, VehicleType } from '../../types';
-import { CITIES, formatPKR, formatShortDateTime, vehicleLabel } from '../../utils/helpers';
+import {
+  CITIES,
+  formatPKR,
+  formatShortDateTime,
+  getPlaceLatLng,
+  vehicleLabel,
+} from '../../utils/helpers';
 import { t } from '../../utils/i18n';
 import { KashGoLogo } from '../../components/KashGoLogo';
 import { Avatar } from '../../components/Avatar';
@@ -54,13 +61,11 @@ import { SimulatedMap } from '../../components/SimulatedMap';
 type DriverTab = 'home' | 'earnings' | 'support' | 'profile';
 
 interface DriverAppProps {
-  compactDemo?: boolean;
   startInRegistration?: boolean;
   onFinishRegistration?: () => void;
 }
 
 export const DriverApp: React.FC<DriverAppProps> = ({
-  compactDemo = false,
   startInRegistration = false,
   onFinishRegistration,
 }) => {
@@ -71,6 +76,9 @@ export const DriverApp: React.FC<DriverAppProps> = ({
     setSession,
     firebaseUser,
     isCloudConnected,
+    cloudSyncError,
+    clearCloudSyncError,
+    signOutCloud,
     toggleDarkMode,
     toggleLanguage,
     switchRole,
@@ -86,19 +94,30 @@ export const DriverApp: React.FC<DriverAppProps> = ({
     startInRegistration || !hasCloudDriverProfile
   );
   useEffect(() => {
-    if (startInRegistration || !hasCloudDriverProfile) {
+    if (startInRegistration) {
       setShowRegistration(true);
+    } else {
+      setShowRegistration(!hasCloudDriverProfile);
     }
   }, [startInRegistration, hasCloudDriverProfile]);
 
-  const driver =
-    state.drivers.find((d) => d.id === session.driverAuthId) || state.drivers[0];
+  const driver = useMemo(
+    () =>
+      state.drivers.find(
+        (d) =>
+          d.id === session.driverAuthId ||
+          (firebaseUser ? d.id === firebaseUser.uid : false)
+      ),
+    [state.drivers, session.driverAuthId, firebaseUser]
+  );
+
+  const driverId = driver?.id || '';
 
   const [tab, setTab] = useState<DriverTab>('home');
   const [skippedRideIds, setSkippedRideIds] = useState<string[]>([]);
   const [counterPrices, setCounterPrices] = useState<Record<string, string>>({});
   const [countdownTick, setCountdownTick] = useState(45);
-  const [navActive, setNavActive] = useState(false);
+  const lastGpsSyncRef = useRef<number>(0);
 
   // Chat & Call & SOS
   const [showChat, setShowChat] = useState(false);
@@ -120,12 +139,12 @@ export const DriverApp: React.FC<DriverAppProps> = ({
 
   // Registration form state
   const [regName, setRegName] = useState(firebaseUser?.displayName || '');
-  const [regCnic, setRegCnic] = useState('82201-');
-  const [regPhone, setRegPhone] = useState('0345-');
+  const [regCnic, setRegCnic] = useState('');
+  const [regPhone, setRegPhone] = useState('');
   const [regCity, setRegCity] = useState<CityName>('Muzaffarabad');
   const [regVehicleType, setRegVehicleType] = useState<VehicleType>('car');
   const [regModel, setRegModel] = useState('');
-  const [regPlate, setRegPlate] = useState('MZD-');
+  const [regPlate, setRegPlate] = useState('');
   const [regLicenseFile, setRegLicenseFile] = useState('AJK-License-Front.jpg');
   const [regVehicleFile, setRegVehicleFile] = useState('SmartCard-Registration.jpg');
   const [regPhoto, setRegPhoto] = useState(DRIVER_AVATARS[1]);
@@ -141,25 +160,58 @@ export const DriverApp: React.FC<DriverAppProps> = ({
   // Active assigned ride for this driver
   const activeRide: Ride | undefined = useMemo(
     () =>
-      state.rides.find(
-        (r) =>
-          r.driverId === driver.id &&
-          ['driver_arriving', 'driver_arrived', 'in_progress'].includes(r.status)
-      ),
-    [state.rides, driver.id]
+      driverId
+        ? state.rides.find(
+            (r) =>
+              r.driverId === driverId &&
+              ['driver_arriving', 'driver_arrived', 'in_progress'].includes(r.status)
+          )
+        : undefined,
+    [state.rides, driverId]
   );
 
-  // Incoming searching rides
-  const incomingRequests = useMemo(() => {
-    if (!driver.isOnline || driver.status !== 'Approved' || activeRide) return [];
-    return state.rides.filter(
-      (r) => r.status === 'searching' && !skippedRideIds.includes(r.id)
+  // Real live GPS tracking when driver is online or in an active ride
+  const shouldWatchGps = Boolean(
+    driver && driver.status === 'Approved' && (driver.isOnline || activeRide)
+  );
+  useEffect(() => {
+    if (!shouldWatchGps || !driverId || !('geolocation' in navigator)) return;
+    const watchId = navigator.geolocation.watchPosition(
+      (pos) => {
+        const now = Date.now();
+        if (now - lastGpsSyncRef.current < 8000) return;
+        lastGpsSyncRef.current = now;
+        updateDriverGPSPosition(
+          setState,
+          driverId,
+          pos.coords.latitude,
+          pos.coords.longitude
+        );
+      },
+      () => {
+        // Ignore transient GPS watch warnings
+      },
+      { enableHighAccuracy: true, maximumAge: 10000, timeout: 15000 }
     );
-  }, [state.rides, driver.isOnline, driver.status, activeRide, skippedRideIds]);
+    return () => navigator.geolocation.clearWatch(watchId);
+  }, [shouldWatchGps, driverId, setState]);
+
+  // Incoming searching rides (driver's city prioritized first, then all AJK rides)
+  const incomingRequests = useMemo(() => {
+    if (!driver || !driver.isOnline || driver.status !== 'Approved' || activeRide) return [];
+    return state.rides
+      .filter((r) => r.status === 'searching' && !skippedRideIds.includes(r.id))
+      .sort((a, b) => {
+        const aLocal = a.city === driver.city ? 0 : 1;
+        const bLocal = b.city === driver.city ? 0 : 1;
+        if (aLocal !== bLocal) return aLocal - bLocal;
+        return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
+      });
+  }, [state.rides, driver, activeRide, skippedRideIds]);
 
   const driverRides = useMemo(
-    () => state.rides.filter((r) => r.driverId === driver.id),
-    [state.rides, driver.id]
+    () => (driverId ? state.rides.filter((r) => r.driverId === driverId) : []),
+    [state.rides, driverId]
   );
 
   const todayStr = new Date().toDateString();
@@ -192,16 +244,16 @@ export const DriverApp: React.FC<DriverAppProps> = ({
   );
 
   const driverTickets = useMemo(
-    () => state.tickets.filter((tk) => tk.senderId === driver.id),
-    [state.tickets, driver.id]
+    () => (driverId ? state.tickets.filter((tk) => tk.senderId === driverId) : []),
+    [state.tickets, driverId]
   );
 
   const driverWalletTx = useMemo(
-    () => state.walletTransactions.filter((w) => w.driverId === driver.id),
-    [state.walletTransactions, driver.id]
+    () => (driverId ? state.walletTransactions.filter((w) => w.driverId === driverId) : []),
+    [state.walletTransactions, driverId]
   );
 
-  const isWalletBlocked = driver.walletBalance < state.pricing.minWalletBalance;
+  const isWalletBlocked = (driver?.walletBalance ?? 0) < state.pricing.minWalletBalance;
 
   const handleRegisterSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -224,13 +276,13 @@ export const DriverApp: React.FC<DriverAppProps> = ({
 
   const handleSendChat = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!activeRide || !chatText.trim()) return;
+    if (!activeRide || !driver || !chatText.trim()) return;
     sendChatMessage(setState, activeRide.id, 'driver', driver.name, chatText.trim());
     setChatText('');
   };
 
   const handleDriverSOS = () => {
-    if (!activeRide) return;
+    if (!activeRide || !driver) return;
     const sosId = triggerSOS(setState, {
       rideId: activeRide.id,
       triggeredBy: 'driver',
@@ -249,7 +301,7 @@ export const DriverApp: React.FC<DriverAppProps> = ({
 
   const handleSupportSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!ticketSubject.trim() || !ticketMessage.trim()) return;
+    if (!driver || !ticketSubject.trim() || !ticketMessage.trim()) return;
     createSupportTicket(setState, {
       senderRole: 'driver',
       senderId: driver.id,
@@ -265,29 +317,19 @@ export const DriverApp: React.FC<DriverAppProps> = ({
   };
 
   return (
-    <div
-      className={
-        compactDemo
-          ? 'h-full flex flex-col bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 overflow-hidden'
-          : 'min-h-screen bg-slate-100 dark:bg-slate-950 flex justify-center sm:py-4'
-      }
-    >
-      <div
-        className={
-          compactDemo
-            ? 'h-full flex flex-col w-full bg-white dark:bg-slate-900 relative overflow-hidden'
-            : 'w-full max-w-[420px] min-h-screen sm:min-h-[820px] sm:max-h-[880px] sm:rounded-3xl bg-white dark:bg-slate-900 sm:border border-slate-200 dark:border-slate-800 shadow-lg flex flex-col relative overflow-hidden'
-        }
-      >
+    <div className="min-h-screen bg-slate-100 dark:bg-slate-950 flex justify-center sm:py-4">
+      <div className="w-full max-w-[420px] min-h-screen sm:min-h-[820px] sm:max-h-[880px] sm:rounded-3xl bg-white dark:bg-slate-900 sm:border border-slate-200 dark:border-slate-800 shadow-lg flex flex-col relative overflow-hidden">
         {/* Top Bar */}
-        <header className="h-14 px-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between bg-white/95 dark:bg-slate-900/95 shrink-0 z-20">
-          <div className="flex items-center gap-2">
+        <header className="h-14 px-2.5 sm:px-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-1.5 bg-white/95 dark:bg-slate-900/95 shrink-0 z-20">
+          <div className="flex items-center gap-1.5 shrink-0">
             <KashGoLogo size="sm" />
-            <span className="text-[11px] font-bold text-[#16A34A]">{t('driver', lang)}</span>
+            <span className="hidden sm:inline text-[11px] font-bold text-[#16A34A]">
+              {t('driver', lang)}
+            </span>
           </div>
 
-          <div className="flex items-center gap-1.5">
-            {!showRegistration && (
+          <div className="flex items-center gap-1 sm:gap-1.5 min-w-0">
+            {!showRegistration && driver && (
               <button
                 type="button"
                 disabled={driver.status !== 'Approved'}
@@ -298,7 +340,7 @@ export const DriverApp: React.FC<DriverAppProps> = ({
                   }
                   toggleDriverOnline(setState, driver.id);
                 }}
-                className={`h-8 px-3 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
+                className={`h-8 px-2.5 rounded-lg text-[11px] font-bold inline-flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                   driver.status !== 'Approved'
                     ? 'bg-slate-100 dark:bg-slate-800 text-slate-400 cursor-not-allowed'
                     : !driver.isOnline && isWalletBlocked
@@ -308,37 +350,36 @@ export const DriverApp: React.FC<DriverAppProps> = ({
                     : 'bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-200'
                 }`}
               >
-                <Power className="w-3.5 h-3.5" />
+                <Power className="w-3.5 h-3.5 shrink-0" />
                 <span>
                   {!driver.isOnline && isWalletBlocked
-                    ? 'Top Up Needed'
+                    ? 'Top Up'
                     : driver.isOnline
                     ? t('online', lang)
                     : t('offline', lang)}
                 </span>
               </button>
             )}
-            {!compactDemo && (
-              <>
-                <PWAInstallButton lang={lang} compact />
-                <button
-                  type="button"
-                  onClick={toggleDarkMode}
-                  aria-label="Toggle Light or Dark mode"
-                  title={session.darkMode ? t('lightMode', lang) : t('darkMode', lang)}
-                  className="w-8 h-8 rounded-lg border border-slate-200 dark:border-slate-700 flex items-center justify-center text-slate-600 dark:text-slate-300 hover:border-[#16A34A] cursor-pointer shrink-0"
-                >
-                  {session.darkMode ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => switchRole(null, false)}
-                  className="h-8 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 text-[11px] font-semibold hover:border-[#16A34A] cursor-pointer whitespace-nowrap"
-                >
-                  {t('switchRole', lang)}
-                </button>
-              </>
-            )}
+            <PWAInstallButton lang={lang} compact />
+            <button
+              type="button"
+              onClick={toggleDarkMode}
+              aria-label="Toggle Light or Dark mode"
+              title={session.darkMode ? t('lightMode', lang) : t('darkMode', lang)}
+              className="w-8 h-8 rounded-lg border border-slate-200 dark:border-slate-700 flex items-center justify-center text-slate-600 dark:text-slate-300 hover:border-[#16A34A] cursor-pointer shrink-0"
+            >
+              {session.darkMode ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+            </button>
+            <button
+              type="button"
+              onClick={() => switchRole(null)}
+              aria-label={t('switchRole', lang)}
+              title={t('switchRole', lang)}
+              className="w-8 h-8 sm:w-auto sm:px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 text-[11px] font-semibold hover:border-[#16A34A] inline-flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <ArrowLeftRight className="w-3.5 h-3.5 shrink-0" />
+              <span className="hidden sm:inline">{t('switchRole', lang)}</span>
+            </button>
           </div>
         </header>
 
@@ -351,8 +392,8 @@ export const DriverApp: React.FC<DriverAppProps> = ({
                 type="button"
                 onClick={() => {
                   onFinishRegistration?.();
-                  if (!hasCloudDriverProfile) {
-                    switchRole(null, false);
+                  if (!driver) {
+                    switchRole(null);
                   } else {
                     setShowRegistration(false);
                   }
@@ -489,13 +530,49 @@ export const DriverApp: React.FC<DriverAppProps> = ({
               </button>
             </form>
           </main>
+        ) : !driver ? (
+          <main className="flex-1 flex flex-col items-center justify-center p-6 text-center space-y-4">
+            <p className="text-sm font-medium text-slate-600 dark:text-slate-300">
+              No active driver profile found. Register your vehicle or sign in with your Google Driver account.
+            </p>
+            <div className="flex items-center gap-2.5">
+              <button
+                type="button"
+                onClick={() => setShowRegistration(true)}
+                className="px-4 py-2.5 rounded-xl bg-[#16A34A] text-white text-xs font-bold cursor-pointer"
+              >
+                Register Vehicle
+              </button>
+              <button
+                type="button"
+                onClick={() => switchRole(null)}
+                className="px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold cursor-pointer"
+              >
+                Back to Sign In
+              </button>
+            </div>
+          </main>
         ) : (
           <>
             <main className="flex-1 overflow-y-auto p-4 pb-20 space-y-4">
+              {cloudSyncError && (
+                <div className="p-3 rounded-xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800 flex items-start justify-between gap-2 text-xs text-red-700 dark:text-red-200">
+                  <span>{cloudSyncError}</span>
+                  <button
+                    type="button"
+                    onClick={clearCloudSyncError}
+                    className="shrink-0 p-0.5 rounded hover:bg-red-100 dark:hover:bg-red-900 cursor-pointer"
+                    aria-label="Dismiss error"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              )}
+
               {/* TAB 1: Home / Requests */}
               {tab === 'home' && (
                 <>
-                  {/* Driver switcher bar for easy prototype testing */}
+                  {/* Driver identity bar */}
                   <div className="flex items-center justify-between gap-2 text-xs">
                     <div className="flex items-center gap-2 min-w-0">
                       <Avatar src={driver.photo} name={driver.name} size="sm" />
@@ -506,22 +583,9 @@ export const DriverApp: React.FC<DriverAppProps> = ({
                         </div>
                       </div>
                     </div>
-                    {!isCloudConnected && (
-                      <select
-                        value={driver.id}
-                        onChange={(e) =>
-                          setSession((s) => ({ ...s, driverAuthId: e.target.value }))
-                        }
-                        aria-label="Switch test driver"
-                        className="h-8 max-w-[130px] px-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-[11px]"
-                      >
-                        {state.drivers.map((d) => (
-                          <option key={d.id} value={d.id}>
-                            {d.name} ({d.status})
-                          </option>
-                        ))}
-                      </select>
-                    )}
+                    <span className="text-[11px] font-semibold text-slate-500 shrink-0">
+                      {driver.city} · ★ {driver.rating}
+                    </span>
                   </div>
 
                   {/* Announcements */}
@@ -563,6 +627,24 @@ export const DriverApp: React.FC<DriverAppProps> = ({
                           ? t('pendingApprovalBody', lang)
                           : driver.rejectionReason || 'Contact KashGo Admin for assistance.'}
                       </p>
+                      {driver.status === 'Rejected' && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setRegName(driver.name);
+                            setRegCnic(driver.cnic);
+                            setRegPhone(driver.phone);
+                            setRegCity(driver.city);
+                            setRegVehicleType(driver.vehicleType);
+                            setRegModel(driver.vehicleModel);
+                            setRegPlate(driver.plateNumber);
+                            setShowRegistration(true);
+                          }}
+                          className="px-3.5 py-2 rounded-xl bg-[#16A34A] text-white text-xs font-bold cursor-pointer"
+                        >
+                          Edit &amp; Resubmit Application
+                        </button>
+                      )}
                     </div>
                   )}
 
@@ -680,22 +762,29 @@ export const DriverApp: React.FC<DriverAppProps> = ({
                         )}
                       </div>
 
-                      {/* Navigate simulation */}
-                      <button
-                        type="button"
-                        onClick={() => setNavActive((n) => !n)}
-                        className="w-full min-h-[40px] rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold inline-flex items-center justify-center gap-2 cursor-pointer"
-                      >
-                        <Navigation className="w-4 h-4 text-[#16A34A]" />
-                        <span>{navActive ? 'Hide Turn-by-Turn Navigation' : 'Navigate to Location'}</span>
-                      </button>
-
-                      {navActive && (
-                        <div className="p-2.5 rounded-xl bg-slate-900 text-white text-xs flex items-center justify-between">
-                          <span>Head toward {activeRide.status === 'in_progress' ? activeRide.dropoff.name : activeRide.pickup.name}</span>
-                          <span className="font-mono-nums text-green-400">{activeRide.distanceKm} km</span>
-                        </div>
-                      )}
+                      {/* Google Maps Navigation */}
+                      {(() => {
+                        const targetPlace =
+                          activeRide.status === 'in_progress'
+                            ? activeRide.dropoff
+                            : activeRide.pickup;
+                        const targetLL = getPlaceLatLng(targetPlace);
+                        const mapsUrl = `https://www.google.com/maps/dir/?api=1&destination=${targetLL.lat},${targetLL.lng}&travelmode=driving`;
+                        return (
+                          <a
+                            href={mapsUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="w-full min-h-[40px] rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold inline-flex items-center justify-center gap-2 hover:border-[#16A34A]"
+                          >
+                            <Navigation className="w-4 h-4 text-[#16A34A]" />
+                            <span>
+                              Open Maps to{' '}
+                              {activeRide.status === 'in_progress' ? 'Drop-off' : 'Pickup'} ({activeRide.distanceKm} km)
+                            </span>
+                          </a>
+                        );
+                      })()}
 
                       {/* Call / Chat / SOS */}
                       <div className="grid grid-cols-3 gap-2">
@@ -833,8 +922,7 @@ export const DriverApp: React.FC<DriverAppProps> = ({
                         </div>
                       ) : incomingRequests.length === 0 ? (
                         <div className="p-6 text-center rounded-2xl border border-dashed border-slate-200 dark:border-slate-800 text-xs text-slate-500">
-                          No active passenger requests right now. Request a ride from Passenger or
-                          use Admin Simulate!
+                          Waiting for live passenger requests nearby...
                         </div>
                       ) : (
                         incomingRequests.map((req) => {
@@ -1178,14 +1266,6 @@ export const DriverApp: React.FC<DriverAppProps> = ({
                     </div>
                   </div>
 
-                  <button
-                    type="button"
-                    onClick={() => setShowRegistration(true)}
-                    className="w-full min-h-[42px] rounded-xl border border-dashed border-[#16A34A] text-[#16A34A] text-xs font-bold cursor-pointer"
-                  >
-                    + Register Another Driver Account
-                  </button>
-
                   {/* Preferences */}
                   <div className="p-4 rounded-2xl border border-slate-200 dark:border-slate-800 space-y-2.5">
                     <button
@@ -1221,33 +1301,31 @@ export const DriverApp: React.FC<DriverAppProps> = ({
                     </button>
                   </div>
 
-                  {!compactDemo && (
-                    <div className="grid grid-cols-2 gap-2.5">
-                      <button
-                        type="button"
-                        onClick={() => switchRole('passenger', false)}
-                        className="min-h-[44px] rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold cursor-pointer"
-                      >
-                        Switch to Passenger
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setSession((s) => ({ ...s, activeRole: null, isDemoMode: false }))
-                        }
-                        className="min-h-[44px] rounded-xl border border-red-200 dark:border-red-900 text-red-600 text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
-                      >
-                        <LogOut className="w-3.5 h-3.5" />
-                        <span>{t('logout', lang)}</span>
-                      </button>
-                    </div>
-                  )}
+                  <div className="grid grid-cols-2 gap-2.5">
+                    <button
+                      type="button"
+                      onClick={() => switchRole('passenger')}
+                      className="min-h-[44px] rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold cursor-pointer"
+                    >
+                      Switch to Passenger
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        void signOutCloud();
+                      }}
+                      className="min-h-[44px] rounded-xl border border-red-200 dark:border-red-900 text-red-600 text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                    >
+                      <LogOut className="w-3.5 h-3.5" />
+                      <span>{t('logout', lang)}</span>
+                    </button>
+                  </div>
                 </div>
               )}
             </main>
 
             {/* Bottom Tab Bar */}
-            <nav className="h-16 border-t border-slate-200 dark:border-slate-800 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md grid grid-cols-4 items-center shrink-0 z-20">
+            <nav className="min-h-16 pt-1.5 pb-[max(0.375rem,env(safe-area-inset-bottom))] border-t border-slate-200 dark:border-slate-800 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md grid grid-cols-4 items-center shrink-0 z-20">
               {(
                 [
                   { id: 'home', label: t('requests', lang), icon: Home },
@@ -1263,11 +1341,11 @@ export const DriverApp: React.FC<DriverAppProps> = ({
                     key={item.id}
                     type="button"
                     onClick={() => setTab(item.id)}
-                    className={`h-full flex flex-col items-center justify-center gap-1 cursor-pointer ${
+                    className={`h-full flex flex-col items-center justify-center gap-0.5 cursor-pointer ${
                       active ? 'text-[#16A34A]' : 'text-slate-500 dark:text-slate-400'
                     }`}
                   >
-                    <Icon className="w-5 h-5" />
+                    <Icon className="w-5 h-5 shrink-0" />
                     <span className="text-[10px] font-semibold">{item.label}</span>
                   </button>
                 );
@@ -1328,26 +1406,58 @@ export const DriverApp: React.FC<DriverAppProps> = ({
           </div>
         )}
 
-        {/* Simulated Call Overlay */}
-        {showCall && activeRide && (
-          <div className="absolute inset-0 z-40 bg-slate-950/95 text-white flex flex-col items-center justify-between p-8">
-            <div className="text-center space-y-2 pt-8">
-              <p className="text-xs text-green-400 font-semibold">Calling Passenger</p>
-              <Avatar name={activeRide.passengerName} size="lg" className="mx-auto" />
-              <h3 className="text-xl font-bold pt-2">{activeRide.passengerName}</h3>
-              <p className="text-sm text-slate-400 font-mono-nums">{activeRide.passengerPhone}</p>
+        {/* Contact Passenger Sheet */}
+        {showCall && activeRide && (() => {
+          const contactPhone =
+            activeRide.passengerPhone || activeRide.courierDetails?.recipientPhone || '';
+          return (
+            <div className="absolute inset-0 z-40 bg-black/50 backdrop-blur-xs flex items-end sm:items-center justify-center p-4">
+              <div className="w-full bg-white dark:bg-slate-900 rounded-2xl p-5 space-y-4 border border-slate-200 dark:border-slate-800 text-center">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-bold text-[#16A34A]">Contact Passenger</span>
+                  <button
+                    type="button"
+                    onClick={() => setShowCall(false)}
+                    className="w-8 h-8 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center justify-center cursor-pointer"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+                <Avatar name={activeRide.passengerName} size="lg" className="mx-auto" />
+                <div>
+                  <h3 className="text-base font-bold">{activeRide.passengerName}</h3>
+                  <p className="text-xs text-slate-500">{activeRide.pickup.name}</p>
+                </div>
+                {contactPhone ? (
+                  <a
+                    href={`tel:${contactPhone.replace(/[^+\d]/g, '')}`}
+                    className="w-full min-h-[46px] rounded-xl bg-[#16A34A] hover:bg-green-700 text-white text-sm font-bold inline-flex items-center justify-center gap-2"
+                  >
+                    <Phone className="w-4 h-4" />
+                    <span>Call {contactPhone}</span>
+                  </a>
+                ) : (
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    Direct phone number is private. Use In-App Chat to reach your passenger.
+                  </p>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowCall(false);
+                    setShowChat(true);
+                  }}
+                  className="w-full min-h-[44px] rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-bold inline-flex items-center justify-center gap-2 hover:border-[#16A34A] cursor-pointer"
+                >
+                  <MessageSquare className="w-4 h-4 text-[#16A34A]" />
+                  <span>Message Passenger in Chat</span>
+                </button>
+              </div>
             </div>
-            <button
-              type="button"
-              onClick={() => setShowCall(false)}
-              className="w-16 h-16 rounded-full bg-red-600 hover:bg-red-700 flex items-center justify-center shadow-lg cursor-pointer"
-            >
-              <PhoneCall className="w-7 h-7" />
-            </button>
-          </div>
-        )}
-        {/* Top Up Wallet Modal (Simulated JazzCash / Easypaisa) */}
-        {showTopUp && (
+          );
+        })()}
+        {/* Top Up Wallet Modal (JazzCash / Easypaisa) */}
+        {showTopUp && driver && (
           <div className="absolute inset-0 z-40 bg-black/50 backdrop-blur-xs flex items-end sm:items-center justify-center p-4">
             <div className="w-full bg-white dark:bg-slate-900 rounded-2xl p-5 space-y-4 border border-slate-200 dark:border-slate-800">
               <div className="flex items-center justify-between">
@@ -1450,10 +1560,10 @@ export const DriverApp: React.FC<DriverAppProps> = ({
               <button
                 type="button"
                 onClick={() => {
-                  if (topUpAmount <= 0) return;
+                  if (topUpAmount <= 0 || !driver) return;
                   topUpDriverWallet(setState, driver.id, topUpAmount, topUpMethod, topUpAccount);
                   setTopUpSuccessMsg(
-                    `Added ${formatPKR(topUpAmount)} via ${
+                    `Recorded ${formatPKR(topUpAmount)} via ${
                       topUpMethod === 'jazzcash' ? 'JazzCash' : 'Easypaisa'
                     }!`
                   );
@@ -1464,7 +1574,7 @@ export const DriverApp: React.FC<DriverAppProps> = ({
                 }}
                 className="w-full min-h-[46px] rounded-xl bg-[#16A34A] hover:bg-green-700 text-white text-xs font-bold cursor-pointer"
               >
-                Confirm Simulated Top-Up ({formatPKR(topUpAmount)})
+                Confirm Wallet Top-Up ({formatPKR(topUpAmount)})
               </button>
             </div>
           </div>

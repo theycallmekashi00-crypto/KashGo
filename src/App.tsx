@@ -9,7 +9,6 @@ import { LandingLogin } from './pages/LandingLogin';
 import { PassengerApp } from './pages/passenger/PassengerApp';
 import { DriverApp } from './pages/driver/DriverApp';
 import { AdminApp } from './pages/admin/AdminApp';
-import { DemoSplitMode } from './pages/DemoSplitMode';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { OfflineIndicator } from './components/OfflineIndicator';
 
@@ -29,10 +28,10 @@ const AppRouter: React.FC = () => {
   useEffect(() => {
     const triggerAdminAccess = () => {
       if (session.adminAuthEmail) {
-        setSession((s) => ({ ...s, activeRole: 'admin', isDemoMode: false }));
+        setSession((s) => ({ ...s, activeRole: 'admin' }));
       } else {
         setAdminPromptOpen(true);
-        setSession((s) => ({ ...s, activeRole: null, isDemoMode: false }));
+        setSession((s) => ({ ...s, activeRole: null }));
       }
     };
 
@@ -104,10 +103,6 @@ const AppRouter: React.FC = () => {
     };
   }, [session.adminAuthEmail, setSession]);
 
-  if (session.isDemoMode) {
-    return <DemoSplitMode />;
-  }
-
   if (session.activeRole === 'passenger') {
     return <PassengerApp />;
   }
@@ -136,7 +131,7 @@ const AppRouter: React.FC = () => {
       }}
       onStartDriverRegistration={() => {
         setDriverRegistrationRequested(true);
-        setSession((s) => ({ ...s, activeRole: 'driver', isDemoMode: false }));
+        setSession((s) => ({ ...s, activeRole: 'driver' }));
       }}
     />
   );

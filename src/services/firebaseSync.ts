@@ -2,6 +2,7 @@ import {
   collection,
   doc,
   getDoc,
+  getDocs,
   onSnapshot,
   query,
   serverTimestamp,
@@ -27,6 +28,7 @@ import {
   WalletTransaction,
 } from '../types';
 import { KASHMIR_PLACES, DRIVER_AVATARS } from '../data/mockData';
+import { getPlaceLatLng } from '../utils/helpers';
 
 export const ADMIN_BOOTSTRAP_EMAIL = 'theycallmekashi00@gmail.com';
 
@@ -89,40 +91,79 @@ export async function ensurePassengerDoc(passenger: {
   }
 }
 
+export async function syncUpdatePassengerProfileToCloud(
+  passengerUidRaw: string,
+  updates: { name: string; phone: string; city: CityName }
+): Promise<void> {
+  if (!isLiveCloudUser()) return;
+  const uid = sanitizeId(passengerUidRaw);
+  const path = `passengers/${uid}`;
+  try {
+    await updateDoc(doc(db, 'passengers', uid), {
+      name: clip(updates.name, 80, 'KashGo Rider'),
+      phone: clip(updates.phone, 24, '0300-0000000'),
+      city: validCity(updates.city),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
 export async function syncDriverRegistrationToCloud(driver: Driver): Promise<void> {
   if (!isLiveCloudUser() || !auth.currentUser) return;
   const uid = sanitizeId(auth.currentUser.uid);
   const pubPath = `drivers_public/${uid}`;
   const privPath = `drivers_private/${uid}`;
   try {
-    await setDoc(doc(db, 'drivers_public', uid), {
-      uid,
-      name: clip(driver.name, 80, 'KashGo Driver'),
-      city: validCity(driver.city),
-      vehicleType: validVehicle(driver.vehicleType),
-      vehicleModel: clip(driver.vehicleModel, 80, 'Suzuki Alto'),
-      plateNumber: clip(driver.plateNumber.toUpperCase(), 24, 'AJK-1000'),
-      photo: clip(driver.photo, 500, DRIVER_AVATARS[0]),
-      status: 'Pending',
-      isOnline: false,
-      rating: 5.0,
-      totalTrips: 0,
-      x: Number(driver.x) || 50,
-      y: Number(driver.y) || 50,
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
-    await setDoc(doc(db, 'drivers_private', uid), {
-      uid,
-      phone: clip(driver.phone, 24, '0345-0000000'),
-      cnic: clip(driver.cnic, 24, '82201-0000000-1'),
-      licenseDoc: clip(driver.licenseDoc, 120, 'Uploaded-DL.jpg'),
-      vehicleDoc: clip(driver.vehicleDoc, 120, 'Uploaded-Reg.jpg'),
-      walletBalance: 0,
-      totalEarnings: 0,
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
+    const pubRef = doc(db, 'drivers_public', uid);
+    const pubSnap = await getDoc(pubRef);
+    if (pubSnap.exists() && pubSnap.data()?.status === 'Rejected') {
+      await updateDoc(pubRef, {
+        name: clip(driver.name, 80, 'KashGo Driver'),
+        city: validCity(driver.city),
+        vehicleType: validVehicle(driver.vehicleType),
+        vehicleModel: clip(driver.vehicleModel, 80, 'Suzuki Alto'),
+        plateNumber: clip(driver.plateNumber.toUpperCase(), 24, 'AJK-1000'),
+        photo: clip(driver.photo, 500, DRIVER_AVATARS[0]),
+        status: 'Pending',
+        isOnline: false,
+        updatedAt: serverTimestamp(),
+      });
+    } else if (!pubSnap.exists()) {
+      await setDoc(pubRef, {
+        uid,
+        name: clip(driver.name, 80, 'KashGo Driver'),
+        city: validCity(driver.city),
+        vehicleType: validVehicle(driver.vehicleType),
+        vehicleModel: clip(driver.vehicleModel, 80, 'Suzuki Alto'),
+        plateNumber: clip(driver.plateNumber.toUpperCase(), 24, 'AJK-1000'),
+        photo: clip(driver.photo, 500, DRIVER_AVATARS[0]),
+        status: 'Pending',
+        isOnline: false,
+        rating: 5.0,
+        totalTrips: 0,
+        x: Number(driver.x) || 50,
+        y: Number(driver.y) || 50,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+    const privRef = doc(db, 'drivers_private', uid);
+    const privSnap = await getDoc(privRef);
+    if (!privSnap.exists()) {
+      await setDoc(privRef, {
+        uid,
+        phone: clip(driver.phone, 24, '0345-0000000'),
+        cnic: clip(driver.cnic, 24, '82201-0000000-1'),
+        licenseDoc: clip(driver.licenseDoc, 120, 'Uploaded-DL.jpg'),
+        vehicleDoc: clip(driver.vehicleDoc, 120, 'Uploaded-Reg.jpg'),
+        walletBalance: 0,
+        totalEarnings: 0,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, `${pubPath} / ${privPath}`);
   }
@@ -133,6 +174,8 @@ export async function syncCreateRideToCloud(ride: Ride): Promise<void> {
   const uid = sanitizeId(auth.currentUser.uid);
   const rideId = sanitizeId(ride.id);
   const path = `rides/${rideId}`;
+  const pickupCoords = getPlaceLatLng(ride.pickup);
+  const dropoffCoords = getPlaceLatLng(ride.dropoff);
   try {
     const payload: Record<string, unknown> = {
       id: rideId,
@@ -145,13 +188,13 @@ export async function syncCreateRideToCloud(ride: Ride): Promise<void> {
       pickupName: clip(ride.pickup.name, 140, 'Pickup'),
       pickupTown: clip(ride.pickup.town, 80, ride.city),
       pickupArea: clip(ride.pickup.area, 140, ride.pickup.town),
-      pickupLat: Number(ride.pickup.lat ?? 34.37),
-      pickupLng: Number(ride.pickup.lng ?? 73.47),
+      pickupLat: Number(pickupCoords.lat),
+      pickupLng: Number(pickupCoords.lng),
       dropoffName: clip(ride.dropoff.name, 140, 'Dropoff'),
       dropoffTown: clip(ride.dropoff.town, 80, ride.city),
       dropoffArea: clip(ride.dropoff.area, 140, ride.dropoff.town),
-      dropoffLat: Number(ride.dropoff.lat ?? 34.38),
-      dropoffLng: Number(ride.dropoff.lng ?? 73.48),
+      dropoffLat: Number(dropoffCoords.lat),
+      dropoffLng: Number(dropoffCoords.lng),
       distanceKm: Math.max(0, Number(ride.distanceKm) || 1),
       suggestedFare: Math.max(0, Number(ride.suggestedFare) || 100),
       offeredFare: Math.max(50, Number(ride.offeredFare) || 100),
@@ -169,6 +212,8 @@ export async function syncCreateRideToCloud(ride: Ride): Promise<void> {
     if (ride.courierDetails) {
       payload.courierType = clip(ride.courierDetails.parcelType, 80, 'Parcel');
       payload.courierSize = ride.courierDetails.packageSize;
+      payload.courierRecipientName = clip(ride.courierDetails.recipientName, 80, 'Receiver');
+      payload.courierFragile = Boolean(ride.courierDetails.fragile);
     }
     if (ride.intercityDetails) {
       payload.intercityMode = ride.intercityDetails.rideShareMode;
@@ -446,6 +491,72 @@ export async function syncDriverOnlineToCloud(driverUidRaw: string, isOnline: bo
     });
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function syncUpdateDriverPositionToCloud(
+  driverUidRaw: string,
+  x: number,
+  y: number
+): Promise<void> {
+  if (!isLiveCloudUser()) return;
+  const uid = sanitizeId(driverUidRaw);
+  const path = `drivers_public/${uid}`;
+  try {
+    await updateDoc(doc(db, 'drivers_public', uid), {
+      x: Math.min(100, Math.max(0, Number(x.toFixed(2)))),
+      y: Math.min(100, Math.max(0, Number(y.toFixed(2)))),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function syncAdminSettlePayoutToCloud(
+  driverUidRaw: string,
+  driverName: string,
+  settledAmount: number,
+  txIdRaw: string
+): Promise<void> {
+  if (!isLiveCloudUser()) return;
+  const uid = sanitizeId(driverUidRaw);
+  const txId = sanitizeId(txIdRaw);
+  const path = `drivers_private/${uid}`;
+  try {
+    await updateDoc(doc(db, 'drivers_private', uid), {
+      walletBalance: 0,
+      updatedAt: serverTimestamp(),
+    });
+    if (settledAmount !== 0) {
+      await setDoc(doc(db, 'wallet_transactions', txId), {
+        driverUid: uid,
+        driverName: clip(driverName, 80, 'Driver'),
+        type: 'admin_adjustment',
+        method: 'cash_office',
+        amount: -settledAmount,
+        balanceAfter: 0,
+        note: clip(`Payout settled (Rs. ${settledAmount})`, 240, 'Payout settled'),
+        createdAt: serverTimestamp(),
+      });
+    }
+    const ridesSnap = await getDocs(
+      query(
+        collection(db, 'rides'),
+        where('driverUid', '==', uid),
+        where('status', '==', 'completed')
+      )
+    );
+    await Promise.all(
+      ridesSnap.docs.map((rideDoc) =>
+        updateDoc(rideDoc.ref, {
+          payoutSettled: true,
+          updatedAt: serverTimestamp(),
+        })
+      )
+    );
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
   }
 }
 
@@ -761,233 +872,17 @@ export function subscribeRideSubcollections(
   };
 }
 
-export interface LiveCloudCallbacks {
-  onPricing: (pricing: PricingSettings) => void;
-  onPromos: (promos: PromoCode[]) => void;
-  onAnnouncements: (anns: Announcement[]) => void;
-  onPassengers: (passengers: Passenger[]) => void;
-  onDrivers: (drivers: Driver[]) => void;
-  onRides: (rides: Ride[]) => void;
-  onWalletTransactions: (txs: WalletTransaction[]) => void;
-  onSOS: (alerts: SOSAlert[]) => void;
-  onTickets: (tickets: SupportTicket[]) => void;
-}
-
-export function subscribeLiveCloudData(
-  uid: string,
-  isAdminUser: boolean,
-  callbacks: LiveCloudCallbacks
-): () => void {
-  const unsubs: Array<() => void> = [];
-
-  // Pricing doc
-  unsubs.push(
-    onSnapshot(
-      doc(db, 'config', 'pricing'),
-      (snap) => {
-        if (snap.exists()) {
-          const d = snap.data() as Partial<PricingSettings>;
-          if (typeof d.commissionPercent === 'number' && d.vehicles && d.serviceAreas) {
-            callbacks.onPricing(d as PricingSettings);
-          }
-        }
-      },
-      (err) => handleFirestoreError(err, OperationType.GET, 'config/pricing')
-    )
-  );
-
-  // Promos
-  const promosQ = isAdminUser
-    ? collection(db, 'promos')
-    : query(collection(db, 'promos'), where('enabled', '==', true));
-  unsubs.push(
-    onSnapshot(
-      promosQ,
-      (snap) => {
-        const list: PromoCode[] = snap.docs.map((d) => {
-          const data = d.data();
-          return {
-            id: d.id,
-            code: String(data.code || ''),
-            discountPercent: Number(data.discountPercent || 10),
-            maxDiscountPkr: Number(data.maxDiscountPkr || 100),
-            enabled: Boolean(data.enabled),
-            usageCount: Number(data.usageCount || 0),
-          };
-        });
-        if (list.length > 0) callbacks.onPromos(list);
-      },
-      (err) => handleFirestoreError(err, OperationType.LIST, 'promos')
-    )
-  );
-
-  // Announcements
-  const annQ = query(
-    collection(db, 'announcements'),
-    where('target', 'in', ['all', 'passengers', 'drivers'])
-  );
-  unsubs.push(
-    onSnapshot(
-      annQ,
-      (snap) => {
-        const list: Announcement[] = snap.docs.map((d) => {
-          const data = d.data();
-          return {
-            id: d.id,
-            title: String(data.title || ''),
-            message: String(data.message || ''),
-            target: (data.target as Announcement['target']) || 'all',
-            sentBy: String(data.sentBy || 'Admin'),
-            createdAt: toIso(data.createdAt),
-          };
-        });
-        if (list.length > 0) callbacks.onAnnouncements(list);
-      },
-      (err) => handleFirestoreError(err, OperationType.LIST, 'announcements')
-    )
-  );
-
-  // Passengers (admin gets all, user gets own doc)
-  const psgQ = isAdminUser
-    ? collection(db, 'passengers')
-    : query(collection(db, 'passengers'), where('uid', '==', uid));
-  unsubs.push(
-    onSnapshot(
-      psgQ,
-      (snap) => {
-        const list: Passenger[] = snap.docs.map((d) => {
-          const data = d.data();
-          return {
-            id: d.id,
-            name: String(data.name || 'Rider'),
-            phone: String(data.phone || ''),
-            city: validCity(data.city),
-            rating: Number(data.rating || 5),
-            totalRides: Number(data.totalRides || 0),
-            status: (data.status as Passenger['status']) || 'Active',
-            savedPlaces: [
-              { label: 'Home', place: KASHMIR_PLACES[0] },
-              { label: 'Work', place: KASHMIR_PLACES[4] },
-            ],
-            joinedAt: toIso(data.createdAt),
-          };
-        });
-        if (list.length > 0) callbacks.onPassengers(list);
-      },
-      (err) => handleFirestoreError(err, OperationType.LIST, 'passengers')
-    )
-  );
-
-  // Drivers public + private merge
-  let pubMap: Record<string, Record<string, unknown>> = {};
-  let privMap: Record<string, Record<string, unknown>> = {};
-  const emitDrivers = () => {
-    const merged: Driver[] = Object.entries(pubMap).map(([id, p]) => {
-      const priv = privMap[id] || {};
-      return {
-        id,
-        name: String(p.name || 'Driver'),
-        phone: String(priv.phone || ''),
-        cnic: String(priv.cnic || ''),
-        city: validCity(p.city),
-        vehicleType: validVehicle(p.vehicleType),
-        vehicleModel: String(p.vehicleModel || 'Car'),
-        plateNumber: String(p.plateNumber || 'AJK-100'),
-        photo: String(p.photo || DRIVER_AVATARS[0]),
-        licenseDoc: String(priv.licenseDoc || ''),
-        vehicleDoc: String(priv.vehicleDoc || ''),
-        status: (p.status as Driver['status']) || 'Pending',
-        rejectionReason: p.rejectionReason ? String(p.rejectionReason) : undefined,
-        isOnline: Boolean(p.isOnline),
-        rating: Number(p.rating || 5),
-        totalTrips: Number(p.totalTrips || 0),
-        totalEarnings: Number(priv.totalEarnings || 0),
-        walletBalance: Number(priv.walletBalance || 0),
-        x: Number(p.x || 50),
-        y: Number(p.y || 50),
-        joinedAt: toIso(p.createdAt),
-      };
-    });
-    if (merged.length > 0) callbacks.onDrivers(merged);
-  };
-
-  if (isAdminUser) {
-    unsubs.push(
-      onSnapshot(
-        collection(db, 'drivers_public'),
-        (snap) => {
-          pubMap = {};
-          snap.docs.forEach((d) => {
-            pubMap[d.id] = d.data();
-          });
-          emitDrivers();
-        },
-        (err) => handleFirestoreError(err, OperationType.LIST, 'drivers_public')
-      )
-    );
-    unsubs.push(
-      onSnapshot(
-        collection(db, 'drivers_private'),
-        (snap) => {
-          privMap = {};
-          snap.docs.forEach((d) => {
-            privMap[d.id] = d.data();
-          });
-          emitDrivers();
-        },
-        (err) => handleFirestoreError(err, OperationType.LIST, 'drivers_private')
-      )
-    );
-  } else {
-    unsubs.push(
-      onSnapshot(
-        query(collection(db, 'drivers_public'), where('status', '==', 'Approved')),
-        (snap) => {
-          snap.docs.forEach((d) => {
-            pubMap[d.id] = d.data();
-          });
-          emitDrivers();
-        },
-        (err) => handleFirestoreError(err, OperationType.LIST, 'drivers_public')
-      )
-    );
-    unsubs.push(
-      onSnapshot(
-        query(collection(db, 'drivers_public'), where('uid', '==', uid)),
-        (snap) => {
-          snap.docs.forEach((d) => {
-            pubMap[d.id] = d.data();
-          });
-          emitDrivers();
-        },
-        (err) => handleFirestoreError(err, OperationType.LIST, 'drivers_public')
-      )
-    );
-    unsubs.push(
-      onSnapshot(
-        query(collection(db, 'drivers_private'), where('uid', '==', uid)),
-        (snap) => {
-          snap.docs.forEach((d) => {
-            privMap[d.id] = d.data();
-          });
-          emitDrivers();
-        },
-        (err) => handleFirestoreError(err, OperationType.LIST, 'drivers_private')
-      )
-    );
-  }
-
-  // Rides
-  const rideMap: Record<string, Ride> = {};
-  const mapRideDoc = (id: string, d: Record<string, unknown>): Ride => ({
+function mapRideDoc(id: string, d: Record<string, unknown>): Ride {
+  return {
     id,
     serviceType: (d.serviceType as Ride['serviceType']) || 'ride',
     courierDetails: d.courierType
       ? {
           parcelType: String(d.courierType),
           packageSize: (d.courierSize as 'Small' | 'Medium' | 'Large') || 'Small',
-          recipientName: '',
+          recipientName: d.courierRecipientName ? String(d.courierRecipientName) : 'Receiver',
           recipientPhone: '',
+          fragile: Boolean(d.courierFragile),
         }
       : undefined,
     intercityDetails: d.intercityMode
@@ -1058,13 +953,267 @@ export function subscribeLiveCloudData(
       },
     ],
     createdAt: toIso(d.createdAt),
-  });
+  };
+}
+
+export async function fetchPickupHeatmapRidesFromFirestore(
+  cityFilter: CityName | 'all' = 'all'
+): Promise<Ride[]> {
+  if (!isLiveCloudUser()) return [];
+  const ridesPath = 'rides';
+  try {
+    const q =
+      cityFilter === 'all'
+        ? collection(db, ridesPath)
+        : query(collection(db, ridesPath), where('city', '==', cityFilter));
+    const snap = await getDocs(q);
+    return snap.docs
+      .map((d) => mapRideDoc(d.id, d.data()))
+      .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, ridesPath);
+  }
+}
+
+export interface LiveCloudCallbacks {
+  onPricing: (pricing: PricingSettings) => void;
+  onPromos: (promos: PromoCode[]) => void;
+  onAnnouncements: (anns: Announcement[]) => void;
+  onPassengers: (passengers: Passenger[]) => void;
+  onDrivers: (drivers: Driver[]) => void;
+  onRides: (rides: Ride[]) => void;
+  onWalletTransactions: (txs: WalletTransaction[]) => void;
+  onSOS: (alerts: SOSAlert[]) => void;
+  onTickets: (tickets: SupportTicket[]) => void;
+}
+
+export function subscribeLiveCloudData(
+  uid: string,
+  isAdminUser: boolean,
+  callbacks: LiveCloudCallbacks
+): () => void {
+  const unsubs: Array<() => void> = [];
+
+  // Pricing doc
+  unsubs.push(
+    onSnapshot(
+      doc(db, 'config', 'pricing'),
+      (snap) => {
+        if (snap.exists()) {
+          const d = snap.data() as Partial<PricingSettings>;
+          if (typeof d.commissionPercent === 'number' && d.vehicles && d.serviceAreas) {
+            callbacks.onPricing(d as PricingSettings);
+          }
+        }
+      },
+      (err) => handleFirestoreError(err, OperationType.GET, 'config/pricing')
+    )
+  );
+
+  // Promos
+  const promosQ = isAdminUser
+    ? collection(db, 'promos')
+    : query(collection(db, 'promos'), where('enabled', '==', true));
+  unsubs.push(
+    onSnapshot(
+      promosQ,
+      (snap) => {
+        const list: PromoCode[] = snap.docs.map((d) => {
+          const data = d.data();
+          return {
+            id: d.id,
+            code: String(data.code || ''),
+            discountPercent: Number(data.discountPercent || 10),
+            maxDiscountPkr: Number(data.maxDiscountPkr || 100),
+            enabled: Boolean(data.enabled),
+            usageCount: Number(data.usageCount || 0),
+          };
+        });
+        if (list.length > 0 || isAdminUser) callbacks.onPromos(list);
+      },
+      (err) => handleFirestoreError(err, OperationType.LIST, 'promos')
+    )
+  );
+
+  // Announcements
+  const annQ = query(
+    collection(db, 'announcements'),
+    where('target', 'in', ['all', 'passengers', 'drivers'])
+  );
+  unsubs.push(
+    onSnapshot(
+      annQ,
+      (snap) => {
+        const list: Announcement[] = snap.docs
+          .map((d) => {
+            const data = d.data();
+            return {
+              id: d.id,
+              title: String(data.title || ''),
+              message: String(data.message || ''),
+              target: (data.target as Announcement['target']) || 'all',
+              sentBy: String(data.sentBy || 'Admin'),
+              createdAt: toIso(data.createdAt),
+            };
+          })
+          .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+        callbacks.onAnnouncements(list);
+      },
+      (err) => handleFirestoreError(err, OperationType.LIST, 'announcements')
+    )
+  );
+
+  // Passengers (admin gets all, user gets own doc)
+  const psgQ = isAdminUser
+    ? collection(db, 'passengers')
+    : query(collection(db, 'passengers'), where('uid', '==', uid));
+  unsubs.push(
+    onSnapshot(
+      psgQ,
+      (snap) => {
+        const list: Passenger[] = snap.docs.map((d) => {
+          const data = d.data();
+          return {
+            id: d.id,
+            name: String(data.name || 'Rider'),
+            phone: String(data.phone || ''),
+            city: validCity(data.city),
+            rating: Number(data.rating || 5),
+            totalRides: Number(data.totalRides || 0),
+            status: (data.status as Passenger['status']) || 'Active',
+            savedPlaces: [
+              { label: 'Home', place: KASHMIR_PLACES[0] },
+              { label: 'Work', place: KASHMIR_PLACES[4] },
+            ],
+            joinedAt: toIso(data.createdAt),
+          };
+        });
+        callbacks.onPassengers(list);
+      },
+      (err) => handleFirestoreError(err, OperationType.LIST, 'passengers')
+    )
+  );
+
+  // Drivers public + private merge (separate maps per query so suspensions/removals update cleanly)
+  let adminPubMap: Record<string, Record<string, unknown>> = {};
+  let approvedPubMap: Record<string, Record<string, unknown>> = {};
+  let ownPubMap: Record<string, Record<string, unknown>> = {};
+  let privMap: Record<string, Record<string, unknown>> = {};
+
+  const emitDrivers = () => {
+    const pubSource = isAdminUser ? adminPubMap : { ...approvedPubMap, ...ownPubMap };
+    const merged: Driver[] = Object.entries(pubSource).map(([id, p]) => {
+      const priv = privMap[id] || {};
+      return {
+        id,
+        name: String(p.name || 'Driver'),
+        phone: String(priv.phone || ''),
+        cnic: String(priv.cnic || ''),
+        city: validCity(p.city),
+        vehicleType: validVehicle(p.vehicleType),
+        vehicleModel: String(p.vehicleModel || 'Car'),
+        plateNumber: String(p.plateNumber || 'AJK-100'),
+        photo: String(p.photo || DRIVER_AVATARS[0]),
+        licenseDoc: String(priv.licenseDoc || ''),
+        vehicleDoc: String(priv.vehicleDoc || ''),
+        status: (p.status as Driver['status']) || 'Pending',
+        rejectionReason: p.rejectionReason ? String(p.rejectionReason) : undefined,
+        isOnline: Boolean(p.isOnline),
+        rating: Number(p.rating || 5),
+        totalTrips: Number(p.totalTrips || 0),
+        totalEarnings: Number(priv.totalEarnings || 0),
+        walletBalance: Number(priv.walletBalance || 0),
+        x: Number(p.x || 50),
+        y: Number(p.y || 50),
+        joinedAt: toIso(p.createdAt),
+      };
+    });
+    callbacks.onDrivers(merged);
+  };
+
+  if (isAdminUser) {
+    unsubs.push(
+      onSnapshot(
+        collection(db, 'drivers_public'),
+        (snap) => {
+          adminPubMap = {};
+          snap.docs.forEach((d) => {
+            adminPubMap[d.id] = d.data();
+          });
+          emitDrivers();
+        },
+        (err) => handleFirestoreError(err, OperationType.LIST, 'drivers_public')
+      )
+    );
+    unsubs.push(
+      onSnapshot(
+        collection(db, 'drivers_private'),
+        (snap) => {
+          privMap = {};
+          snap.docs.forEach((d) => {
+            privMap[d.id] = d.data();
+          });
+          emitDrivers();
+        },
+        (err) => handleFirestoreError(err, OperationType.LIST, 'drivers_private')
+      )
+    );
+  } else {
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'drivers_public'), where('status', '==', 'Approved')),
+        (snap) => {
+          approvedPubMap = {};
+          snap.docs.forEach((d) => {
+            approvedPubMap[d.id] = d.data();
+          });
+          emitDrivers();
+        },
+        (err) => handleFirestoreError(err, OperationType.LIST, 'drivers_public')
+      )
+    );
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'drivers_public'), where('uid', '==', uid)),
+        (snap) => {
+          ownPubMap = {};
+          snap.docs.forEach((d) => {
+            ownPubMap[d.id] = d.data();
+          });
+          emitDrivers();
+        },
+        (err) => handleFirestoreError(err, OperationType.LIST, 'drivers_public')
+      )
+    );
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'drivers_private'), where('uid', '==', uid)),
+        (snap) => {
+          privMap = {};
+          snap.docs.forEach((d) => {
+            privMap[d.id] = d.data();
+          });
+          emitDrivers();
+        },
+        (err) => handleFirestoreError(err, OperationType.LIST, 'drivers_private')
+      )
+    );
+  }
+
+  // Rides (separate per-query maps so claimed/completed searching rides disappear immediately)
+  let adminRideMap: Record<string, Ride> = {};
+  let psgRidesMap: Record<string, Ride> = {};
+  let searchingRidesMap: Record<string, Ride> = {};
+  let drvRidesMap: Record<string, Ride> = {};
 
   const emitRides = () => {
-    const arr = Object.values(rideMap).sort(
+    const mergedMap = isAdminUser
+      ? adminRideMap
+      : { ...searchingRidesMap, ...psgRidesMap, ...drvRidesMap };
+    const arr = Object.values(mergedMap).sort(
       (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
     );
-    if (arr.length > 0) callbacks.onRides(arr);
+    callbacks.onRides(arr);
   };
 
   if (isAdminUser) {
@@ -1072,8 +1221,9 @@ export function subscribeLiveCloudData(
       onSnapshot(
         collection(db, 'rides'),
         (snap) => {
+          adminRideMap = {};
           snap.docs.forEach((d) => {
-            rideMap[d.id] = mapRideDoc(d.id, d.data());
+            adminRideMap[d.id] = mapRideDoc(d.id, d.data());
           });
           emitRides();
         },
@@ -1085,8 +1235,9 @@ export function subscribeLiveCloudData(
       onSnapshot(
         query(collection(db, 'rides'), where('passengerUid', '==', uid)),
         (snap) => {
+          psgRidesMap = {};
           snap.docs.forEach((d) => {
-            rideMap[d.id] = mapRideDoc(d.id, d.data());
+            psgRidesMap[d.id] = mapRideDoc(d.id, d.data());
           });
           emitRides();
         },
@@ -1097,8 +1248,9 @@ export function subscribeLiveCloudData(
       onSnapshot(
         query(collection(db, 'rides'), where('status', '==', 'searching')),
         (snap) => {
+          searchingRidesMap = {};
           snap.docs.forEach((d) => {
-            rideMap[d.id] = mapRideDoc(d.id, d.data());
+            searchingRidesMap[d.id] = mapRideDoc(d.id, d.data());
           });
           emitRides();
         },
@@ -1109,8 +1261,9 @@ export function subscribeLiveCloudData(
       onSnapshot(
         query(collection(db, 'rides'), where('driverUid', '==', uid)),
         (snap) => {
+          drvRidesMap = {};
           snap.docs.forEach((d) => {
-            rideMap[d.id] = mapRideDoc(d.id, d.data());
+            drvRidesMap[d.id] = mapRideDoc(d.id, d.data());
           });
           emitRides();
         },
@@ -1127,21 +1280,23 @@ export function subscribeLiveCloudData(
     onSnapshot(
       wtxQ,
       (snap) => {
-        const list: WalletTransaction[] = snap.docs.map((d) => {
-          const data = d.data();
-          return {
-            id: d.id,
-            driverId: String(data.driverUid || ''),
-            driverName: String(data.driverName || 'Driver'),
-            type: (data.type as WalletTransaction['type']) || 'topup',
-            method: data.method as WalletTransaction['method'],
-            amount: Number(data.amount || 0),
-            balanceAfter: Number(data.balanceAfter || 0),
-            note: String(data.note || ''),
-            createdAt: toIso(data.createdAt),
-          };
-        });
-        if (list.length > 0) callbacks.onWalletTransactions(list);
+        const list: WalletTransaction[] = snap.docs
+          .map((d) => {
+            const data = d.data();
+            return {
+              id: d.id,
+              driverId: String(data.driverUid || ''),
+              driverName: String(data.driverName || 'Driver'),
+              type: (data.type as WalletTransaction['type']) || 'topup',
+              method: data.method as WalletTransaction['method'],
+              amount: Number(data.amount || 0),
+              balanceAfter: Number(data.balanceAfter || 0),
+              note: String(data.note || ''),
+              createdAt: toIso(data.createdAt),
+            };
+          })
+          .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+        callbacks.onWalletTransactions(list);
       },
       (err) => handleFirestoreError(err, OperationType.LIST, 'wallet_transactions')
     )
@@ -1155,26 +1310,28 @@ export function subscribeLiveCloudData(
     onSnapshot(
       sosQ,
       (snap) => {
-        const list: SOSAlert[] = snap.docs.map((d) => {
-          const data = d.data();
-          return {
-            id: d.id,
-            rideId: String(data.rideId || ''),
-            triggeredBy: (data.triggeredBy as 'passenger' | 'driver') || 'passenger',
-            passengerName: String(data.passengerName || 'Passenger'),
-            passengerPhone: '',
-            driverName: data.driverName ? String(data.driverName) : undefined,
-            city: validCity(data.city),
-            locationLabel: String(data.locationLabel || ''),
-            x: Number(data.x || 50),
-            y: Number(data.y || 50),
-            status: (data.status as 'Active' | 'Handled') || 'Active',
-            notes: data.notes ? String(data.notes) : undefined,
-            handledBy: data.handledBy ? String(data.handledBy) : undefined,
-            createdAt: toIso(data.createdAt),
-          };
-        });
-        if (list.length > 0) callbacks.onSOS(list);
+        const list: SOSAlert[] = snap.docs
+          .map((d) => {
+            const data = d.data();
+            return {
+              id: d.id,
+              rideId: String(data.rideId || ''),
+              triggeredBy: (data.triggeredBy as 'passenger' | 'driver') || 'passenger',
+              passengerName: String(data.passengerName || 'Passenger'),
+              passengerPhone: '',
+              driverName: data.driverName ? String(data.driverName) : undefined,
+              city: validCity(data.city),
+              locationLabel: String(data.locationLabel || ''),
+              x: Number(data.x || 50),
+              y: Number(data.y || 50),
+              status: (data.status as 'Active' | 'Handled') || 'Active',
+              notes: data.notes ? String(data.notes) : undefined,
+              handledBy: data.handledBy ? String(data.handledBy) : undefined,
+              createdAt: toIso(data.createdAt),
+            };
+          })
+          .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+        callbacks.onSOS(list);
       },
       (err) => handleFirestoreError(err, OperationType.LIST, 'sos_alerts')
     )
@@ -1188,24 +1345,26 @@ export function subscribeLiveCloudData(
     onSnapshot(
       tktQ,
       (snap) => {
-        const list: SupportTicket[] = snap.docs.map((d) => {
-          const data = d.data();
-          return {
-            id: d.id,
-            senderRole: (data.senderRole as 'passenger' | 'driver') || 'passenger',
-            senderId: String(data.senderUid || ''),
-            senderName: String(data.senderName || 'User'),
-            senderPhone: '',
-            rideId: data.rideId ? String(data.rideId) : undefined,
-            subject: String(data.subject || ''),
-            message: String(data.message || ''),
-            status: (data.status as SupportTicket['status']) || 'Open',
-            adminReply: data.adminReply ? String(data.adminReply) : undefined,
-            createdAt: toIso(data.createdAt),
-            updatedAt: toIso(data.updatedAt),
-          };
-        });
-        if (list.length > 0) callbacks.onTickets(list);
+        const list: SupportTicket[] = snap.docs
+          .map((d) => {
+            const data = d.data();
+            return {
+              id: d.id,
+              senderRole: (data.senderRole as 'passenger' | 'driver') || 'passenger',
+              senderId: String(data.senderUid || ''),
+              senderName: String(data.senderName || 'User'),
+              senderPhone: '',
+              rideId: data.rideId ? String(data.rideId) : undefined,
+              subject: String(data.subject || ''),
+              message: String(data.message || ''),
+              status: (data.status as SupportTicket['status']) || 'Open',
+              adminReply: data.adminReply ? String(data.adminReply) : undefined,
+              createdAt: toIso(data.createdAt),
+              updatedAt: toIso(data.updatedAt),
+            };
+          })
+          .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+        callbacks.onTickets(list);
       },
       (err) => handleFirestoreError(err, OperationType.LIST, 'support_tickets')
     )

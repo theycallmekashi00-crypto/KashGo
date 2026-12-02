@@ -22,7 +22,6 @@ import {
   Navigation,
   Package,
   Phone,
-  PhoneCall,
   Plus,
   Route,
   Send,
@@ -46,8 +45,8 @@ import {
   raiseFareOffer,
   rateRide,
   sendChatMessage,
-  submitOffer,
   triggerSOS,
+  updatePassengerProfile,
 } from '../../services/api';
 import { computeSuggestedFare, KASHMIR_PLACES } from '../../data/mockData';
 import {
@@ -76,6 +75,8 @@ import { SimulatedMap } from '../../components/SimulatedMap';
 import { VehicleIcon } from '../../components/VehicleIcon';
 import { PWAInstallButton } from '../../components/PWAInstallButton';
 
+import { ensurePassengerDoc } from '../../services/firebaseSync';
+
 const CATEGORY_LABEL: Record<PlaceCategory, string> = {
   stop: 'Stop',
   school: 'School/College',
@@ -94,18 +95,16 @@ const CATEGORY_TEXT_CLASS: Record<PlaceCategory, string> = {
 
 type PassengerTab = 'home' | 'history' | 'support' | 'profile';
 
-interface PassengerAppProps {
-  compactDemo?: boolean;
-}
-
-export const PassengerApp: React.FC<PassengerAppProps> = ({ compactDemo = false }) => {
+export const PassengerApp: React.FC = () => {
   const {
     state,
     setState,
     session,
-    setSession,
     firebaseUser,
     isCloudConnected,
+    cloudSyncError,
+    clearCloudSyncError,
+    signOutCloud,
     toggleDarkMode,
     toggleLanguage,
     switchRole,
@@ -119,7 +118,7 @@ export const PassengerApp: React.FC<PassengerAppProps> = ({ compactDemo = false 
       return {
         id: firebaseUser.uid,
         name: firebaseUser.displayName || 'KashGo Rider',
-        phone: firebaseUser.phoneNumber || '0300-6200000',
+        phone: firebaseUser.phoneNumber || '',
         city: 'Muzaffarabad' as CityName,
         rating: 5.0,
         totalRides: 0,
@@ -131,11 +130,28 @@ export const PassengerApp: React.FC<PassengerAppProps> = ({ compactDemo = false 
         joinedAt: new Date().toISOString(),
       };
     }
-    return state.passengers[0];
+    return undefined;
   }, [state.passengers, session.passengerAuthId, isCloudConnected, firebaseUser]);
 
+  const passengerId = passenger?.id || '';
+
+  useEffect(() => {
+    if (!isCloudConnected || !firebaseUser) return;
+    const existsInCloud = state.passengers.some((p) => p.id === firebaseUser.uid);
+    if (!existsInCloud) {
+      void ensurePassengerDoc({
+        uid: firebaseUser.uid,
+        name: firebaseUser.displayName || 'KashGo Rider',
+        phone: firebaseUser.phoneNumber || '0300-6200000',
+        city: 'Muzaffarabad',
+      }).catch(() => {
+        // Handled by Firestore logging if needed
+      });
+    }
+  }, [isCloudConnected, firebaseUser, state.passengers]);
+
   const [tab, setTab] = useState<PassengerTab>('home');
-  const [city, setCity] = useState<CityName>(passenger.city || 'Muzaffarabad');
+  const [city, setCity] = useState<CityName>(passenger?.city || 'Muzaffarabad');
 
   const cityPlaces = useMemo(() => KASHMIR_PLACES.filter((p) => p.city === city), [city]);
   const [pickup, setPickup] = useState<Place>(() => cityPlaces[0] || KASHMIR_PLACES[0]);
@@ -149,6 +165,8 @@ export const PassengerApp: React.FC<PassengerAppProps> = ({ compactDemo = false 
   const [focusPlace, setFocusPlace] = useState<Place | null>(null);
   const [liveSearchPlaces, setLiveSearchPlaces] = useState<Place[]>([]);
   const [isSearchingLive, setIsSearchingLive] = useState(false);
+  const [locatingGps, setLocatingGps] = useState(false);
+  const [gpsStatusMsg, setGpsStatusMsg] = useState('');
   const liveSearchCacheRef = useRef<Record<string, Place[]>>({});
 
   const [serviceType, setServiceType] = useState<ServiceType>('ride');
@@ -170,7 +188,7 @@ export const PassengerApp: React.FC<PassengerAppProps> = ({ compactDemo = false 
   const [activeRideId, setActiveRideId] = useState<string | null>(() => {
     const existing = state.rides.find(
       (r) =>
-        r.passengerId === passenger.id &&
+        r.passengerId === passengerId &&
         ['searching', 'driver_arriving', 'driver_arrived', 'in_progress'].includes(r.status)
     );
     return existing?.id || null;
@@ -183,16 +201,16 @@ export const PassengerApp: React.FC<PassengerAppProps> = ({ compactDemo = false 
 
   // Restore active synced ride from Firestore if it arrives after mount
   useEffect(() => {
-    if (activeRideId) return;
+    if (activeRideId || !passengerId) return;
     const synced = state.rides.find(
       (r) =>
-        r.passengerId === passenger.id &&
+        r.passengerId === passengerId &&
         ['searching', 'driver_arriving', 'driver_arrived', 'in_progress'].includes(r.status)
     );
     if (synced) {
       setActiveRideId(synced.id);
     }
-  }, [activeRideId, state.rides, passenger.id]);
+  }, [activeRideId, state.rides, passengerId]);
 
   const availableTowns = useMemo(() => {
     const seen = new Set<string>();
@@ -253,43 +271,6 @@ export const PassengerApp: React.FC<PassengerAppProps> = ({ compactDemo = false 
     setOfferedFare(suggestedFare);
   }, [suggestedFare]);
 
-  // Auto-generate 3-4 simulated driver offers sequentially when searching (offline/demo only)
-  const simulatedRideTimersRef = useRef<number[]>([]);
-  useEffect(() => {
-    simulatedRideTimersRef.current.forEach((id) => window.clearTimeout(id));
-    simulatedRideTimersRef.current = [];
-
-    if (!activeRide || activeRide.status !== 'searching' || isCloudConnected) return;
-
-    const matchingDrivers = state.drivers
-      .filter((d) => d.status === 'Approved' && d.isOnline)
-      .sort((a, b) => (a.city === activeRide.city ? -1 : 1) - (b.city === activeRide.city ? -1 : 1))
-      .slice(0, 4);
-
-    matchingDrivers.forEach((drv, idx) => {
-      // Avoid overwriting a real offer made manually in Driver panel
-      const alreadyOffered = activeRide.offers.some((o) => o.driverId === drv.id);
-      if (alreadyOffered) return;
-
-      const delay = (idx + 1) * 1500;
-      const timerId = window.setTimeout(() => {
-        const delta = idx === 0 ? 0 : idx === 1 ? 30 : idx === 2 ? 50 : 20;
-        submitOffer(
-          setState,
-          activeRide.id,
-          drv,
-          Math.max(60, activeRide.offeredFare + delta),
-          2 + idx * 2
-        );
-      }, delay);
-      simulatedRideTimersRef.current.push(timerId);
-    });
-
-    return () => {
-      simulatedRideTimersRef.current.forEach((id) => window.clearTimeout(id));
-    };
-  }, [activeRide?.id, activeRide?.status, activeRide?.offeredFare]);
-
   // Modals / Drawers
   const [showChat, setShowChat] = useState(false);
   const [chatText, setChatText] = useState('');
@@ -315,16 +296,18 @@ export const PassengerApp: React.FC<PassengerAppProps> = ({ compactDemo = false 
 
   // Profile edit
   const [editingProfile, setEditingProfile] = useState(false);
-  const [profileName, setProfileName] = useState(passenger.name);
+  const [profileName, setProfileName] = useState(passenger?.name || '');
+  const [profilePhone, setProfilePhone] = useState(passenger?.phone || '');
+  const [profileCity, setProfileCity] = useState<CityName>(passenger?.city || 'Muzaffarabad');
 
   const passengerRides = useMemo(
-    () => state.rides.filter((r) => r.passengerId === passenger.id),
-    [state.rides, passenger.id]
+    () => state.rides.filter((r) => r.passengerId === passengerId),
+    [state.rides, passengerId]
   );
 
   const passengerTickets = useMemo(
-    () => state.tickets.filter((tk) => tk.senderId === passenger.id),
-    [state.tickets, passenger.id]
+    () => state.tickets.filter((tk) => tk.senderId === passengerId),
+    [state.tickets, passengerId]
   );
 
   const visibleAnnouncements = useMemo(
@@ -536,13 +519,73 @@ export const PassengerApp: React.FC<PassengerAppProps> = ({ compactDemo = false 
     : highlightedSearchPlace?.town || searchedTownPreview?.town || activeTown;
 
   const handleUseCurrentLocation = () => {
-    const townPlaces = KASHMIR_PLACES.filter((p) => p.town === activeTown);
-    const nearest = townPlaces[0] || cityPlaces[0] || KASHMIR_PLACES[0];
-    setPickup(nearest);
-    setPickupQuery(nearest.name);
-    setFocusPlace(nearest);
-    setPinMode(null);
-    setFocusedField(null);
+    if (!('geolocation' in navigator)) {
+      setGpsStatusMsg('GPS not available on this device. Please search or pin on map.');
+      return;
+    }
+    setLocatingGps(true);
+    setGpsStatusMsg('');
+    navigator.geolocation.getCurrentPosition(
+      async (pos) => {
+        const lat = Number(pos.coords.latitude.toFixed(6));
+        const lng = Number(pos.coords.longitude.toFixed(6));
+        const nearest = findNearestRoadNode(lat, lng);
+        let label = `${nearest.nodeName} GPS Location`;
+        let area = nearest.nodeName;
+        try {
+          const res = await fetch(
+            `https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${lat}&lon=${lng}&zoom=18&addressdetails=1&accept-language=en`
+          );
+          if (res.ok) {
+            const data = await res.json();
+            const addr = (data?.address || {}) as Record<string, string | undefined>;
+            const primary =
+              addr.amenity ||
+              addr.road ||
+              addr.neighbourhood ||
+              addr.suburb ||
+              addr.village ||
+              (typeof data?.name === 'string' && data.name.trim() ? data.name.trim() : '');
+            if (primary) {
+              label = primary;
+              area = addr.suburb || addr.road || nearest.nodeName;
+            }
+          }
+        } catch {
+          // Keep node fallback label when reverse geocoder is unreachable
+        }
+        const gpsPlace: Place = {
+          id: `gps-${Date.now()}`,
+          name: label,
+          nameUr: label,
+          town: nearest.nodeName,
+          city: nearest.city,
+          area,
+          category: 'stop',
+          x: 50,
+          y: 50,
+          lat,
+          lng,
+        };
+        setCity(gpsPlace.city);
+        setActiveTown(gpsPlace.town);
+        setPickup(gpsPlace);
+        setPickupQuery(gpsPlace.name);
+        setFocusPlace(gpsPlace);
+        setPinMode(null);
+        setFocusedField(null);
+        setLocatingGps(false);
+      },
+      (err) => {
+        setLocatingGps(false);
+        setGpsStatusMsg(
+          err.code === 1
+            ? 'Location permission denied. Enable GPS or pin on map.'
+            : 'Unable to detect GPS location. Try pinning on map.'
+        );
+      },
+      { enableHighAccuracy: true, timeout: 10000, maximumAge: 15000 }
+    );
   };
 
   const handleApplyPromo = () => {
@@ -557,6 +600,7 @@ export const PassengerApp: React.FC<PassengerAppProps> = ({ compactDemo = false 
   };
 
   const handleRequestRide = () => {
+    if (!passenger) return;
     const clampedFare = Math.min(maxAllowedFare, Math.max(minAllowedFare, offeredFare));
     const newId = createRideRequest(setState, {
       passenger,
@@ -591,7 +635,7 @@ export const PassengerApp: React.FC<PassengerAppProps> = ({ compactDemo = false 
   };
 
   const handleTriggerSOS = () => {
-    if (!activeRide) return;
+    if (!activeRide || !passenger) return;
     const sosId = triggerSOS(setState, {
       rideId: activeRide.id,
       triggeredBy: 'passenger',
@@ -608,21 +652,38 @@ export const PassengerApp: React.FC<PassengerAppProps> = ({ compactDemo = false 
     setTimeout(() => setSosToast(''), 4000);
   };
 
-  const handleShareTrip = () => {
-    setShareToast(`Trip link copied: https://kashgo.pk/track/${activeRide?.id}`);
+  const handleShareTrip = async () => {
+    if (!activeRide) return;
+    const shareUrl = `${window.location.origin}/?ride=${encodeURIComponent(activeRide.id)}`;
+    const shareText = `KashGo Live Ride ${activeRide.id}: ${activeRide.pickup.name} → ${activeRide.dropoff.name}${
+      activeRide.driverName ? ` (Driver: ${activeRide.driverName} · ${activeRide.plateNumber || ''})` : ''
+    }`;
+    try {
+      if (navigator.share) {
+        await navigator.share({ title: 'KashGo Live Trip', text: shareText, url: shareUrl });
+        setShareToast('Trip details shared');
+      } else if (navigator.clipboard) {
+        await navigator.clipboard.writeText(`${shareText} — ${shareUrl}`);
+        setShareToast('Trip details copied to clipboard');
+      } else {
+        setShareToast(shareText);
+      }
+    } catch {
+      setShareToast('Share cancelled');
+    }
     setTimeout(() => setShareToast(''), 3000);
   };
 
   const handleSendChat = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!activeRide || !chatText.trim()) return;
+    if (!activeRide || !passenger || !chatText.trim()) return;
     sendChatMessage(setState, activeRide.id, 'passenger', passenger.name, chatText.trim());
     setChatText('');
   };
 
   const handleSubmitTicket = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!supportSubject.trim() || !supportMessage.trim()) return;
+    if (!passenger || !supportSubject.trim() || !supportMessage.trim()) return;
     createSupportTicket(setState, {
       senderRole: 'passenger',
       senderId: passenger.id,
@@ -641,30 +702,38 @@ export const PassengerApp: React.FC<PassengerAppProps> = ({ compactDemo = false 
 
   const activeCities = CITIES.filter((c) => state.pricing.serviceAreas[c]);
 
-  return (
-    <div
-      className={
-        compactDemo
-          ? 'h-full flex flex-col bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 overflow-hidden'
-          : 'min-h-screen bg-slate-100 dark:bg-slate-950 flex justify-center sm:py-4'
-      }
-    >
-      <div
-        className={
-          compactDemo
-            ? 'h-full flex flex-col w-full bg-white dark:bg-slate-900 relative overflow-hidden'
-            : 'w-full max-w-[420px] min-h-screen sm:min-h-[820px] sm:max-h-[880px] sm:rounded-3xl bg-white dark:bg-slate-900 sm:border border-slate-200 dark:border-slate-800 shadow-lg flex flex-col relative overflow-hidden'
-        }
-      >
-        {/* Top App Bar */}
-        <header className="h-14 px-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between bg-white/95 dark:bg-slate-900/95 backdrop-blur-sm shrink-0 z-20">
+  if (!passenger) {
+    return (
+      <div className="min-h-screen bg-slate-100 dark:bg-slate-950 flex items-center justify-center p-4">
+        <div className="max-w-sm w-full p-6 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-center space-y-4">
           <KashGoLogo size="sm" />
-          <div className="flex items-center gap-1.5">
+          <p className="text-sm text-slate-600 dark:text-slate-300">
+            Please sign in with Google to book live rides on KashGo.
+          </p>
+          <button
+            type="button"
+            onClick={() => switchRole(null)}
+            className="w-full min-h-[44px] rounded-xl bg-[#16A34A] text-white text-sm font-bold cursor-pointer"
+          >
+            Go to Sign In
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="min-h-screen bg-slate-100 dark:bg-slate-950 flex justify-center sm:py-4">
+      <div className="w-full max-w-[420px] min-h-screen sm:min-h-[820px] sm:max-h-[880px] sm:rounded-3xl bg-white dark:bg-slate-900 sm:border border-slate-200 dark:border-slate-800 shadow-lg flex flex-col relative overflow-hidden">
+        {/* Top App Bar */}
+        <header className="h-14 px-2.5 sm:px-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-1.5 bg-white/95 dark:bg-slate-900/95 backdrop-blur-sm shrink-0 z-20">
+          <KashGoLogo size="sm" />
+          <div className="flex items-center gap-1 sm:gap-1.5 min-w-0">
             <select
               value={activeTown}
               onChange={(e) => handleSelectTown(e.target.value)}
               aria-label="Select Town or City"
-              className="h-8 max-w-[148px] px-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-medium text-slate-700 dark:text-slate-200 truncate"
+              className="h-8 max-w-[106px] sm:max-w-[144px] px-1.5 sm:px-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-[11px] sm:text-xs font-medium text-slate-700 dark:text-slate-200 truncate"
             >
               {activeCities.map((c) => (
                 <optgroup key={c} label={c}>
@@ -678,32 +747,67 @@ export const PassengerApp: React.FC<PassengerAppProps> = ({ compactDemo = false 
                 </optgroup>
               ))}
             </select>
-            {!compactDemo && (
-              <>
-                <PWAInstallButton lang={lang} compact />
-                <button
-                  type="button"
-                  onClick={toggleDarkMode}
-                  aria-label="Toggle Light or Dark mode"
-                  title={session.darkMode ? t('lightMode', lang) : t('darkMode', lang)}
-                  className="w-8 h-8 rounded-lg border border-slate-200 dark:border-slate-700 flex items-center justify-center text-slate-600 dark:text-slate-300 hover:border-[#16A34A] cursor-pointer shrink-0"
-                >
-                  {session.darkMode ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => switchRole(null, false)}
-                  className="h-8 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 text-[11px] font-semibold text-slate-700 dark:text-slate-200 hover:border-[#16A34A] cursor-pointer whitespace-nowrap"
-                >
-                  {t('switchRole', lang)}
-                </button>
-              </>
-            )}
+            <PWAInstallButton lang={lang} compact />
+            <button
+              type="button"
+              onClick={toggleDarkMode}
+              aria-label="Toggle Light or Dark mode"
+              title={session.darkMode ? t('lightMode', lang) : t('darkMode', lang)}
+              className="w-8 h-8 rounded-lg border border-slate-200 dark:border-slate-700 flex items-center justify-center text-slate-600 dark:text-slate-300 hover:border-[#16A34A] cursor-pointer shrink-0"
+            >
+              {session.darkMode ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+            </button>
+            <button
+              type="button"
+              onClick={() => switchRole(null)}
+              aria-label={t('switchRole', lang)}
+              title={t('switchRole', lang)}
+              className="w-8 h-8 sm:w-auto sm:px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 text-[11px] font-semibold text-slate-700 dark:text-slate-200 hover:border-[#16A34A] inline-flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <ArrowLeftRight className="w-3.5 h-3.5 shrink-0" />
+              <span className="hidden sm:inline">{t('switchRole', lang)}</span>
+            </button>
           </div>
         </header>
 
         {/* Scrollable Content */}
         <main className="flex-1 overflow-y-auto p-4 pb-20 space-y-4">
+          {cloudSyncError && (
+            <div className="p-3 rounded-xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800 flex items-start justify-between gap-2 text-xs text-red-700 dark:text-red-200">
+              <span>{cloudSyncError}</span>
+              <button
+                type="button"
+                onClick={clearCloudSyncError}
+                className="shrink-0 p-0.5 rounded hover:bg-red-100 dark:hover:bg-red-900 cursor-pointer"
+                aria-label="Dismiss error"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
+
+          {/* Logged-in Passenger Identity Bar */}
+          {tab === 'home' && (
+            <div className="flex items-center justify-between gap-2 text-xs">
+              <div className="flex items-center gap-2 min-w-0">
+                <Avatar name={passenger.name} size="sm" />
+                <div className="min-w-0">
+                  <div className="font-bold text-slate-900 dark:text-white truncate">
+                    {passenger.name}
+                  </div>
+                  <div className="text-[11px] text-slate-500 truncate">
+                    {passenger.city} · ★ {passenger.rating}
+                  </div>
+                </div>
+              </div>
+              <span className="text-[11px] font-semibold text-[#16A34A] shrink-0">
+                {activeRide
+                  ? activeRide.id
+                  : `${state.drivers.filter((d) => d.status === 'Approved' && d.isOnline).length} drivers online`}
+              </span>
+            </div>
+          )}
+
           {/* Announcements Banner */}
           {tab === 'home' && visibleAnnouncements.length > 0 && !activeRide && (
             <div className="p-3 rounded-xl bg-green-50 dark:bg-green-950/40 border border-green-200 dark:border-green-900 flex items-start gap-2.5">
@@ -925,14 +1029,24 @@ export const PassengerApp: React.FC<PassengerAppProps> = ({ compactDemo = false 
                           </button>
                           <button
                             type="button"
+                            disabled={locatingGps}
                             onClick={handleUseCurrentLocation}
-                            className="text-[11px] font-semibold text-[#16A34A] inline-flex items-center gap-1 hover:underline cursor-pointer"
+                            className="text-[11px] font-semibold text-[#16A34A] inline-flex items-center gap-1 hover:underline cursor-pointer disabled:opacity-60"
                           >
-                            <Crosshair className="w-3 h-3" />
-                            <span>{t('useCurrentLocation', lang)}</span>
+                            {locatingGps ? (
+                              <Loader2 className="w-3 h-3 animate-spin" />
+                            ) : (
+                              <Crosshair className="w-3 h-3" />
+                            )}
+                            <span>{locatingGps ? 'Locating...' : t('useCurrentLocation', lang)}</span>
                           </button>
                         </div>
                       </div>
+                      {gpsStatusMsg && (
+                        <p className="text-[11px] text-amber-600 dark:text-amber-400 mb-1">
+                          {gpsStatusMsg}
+                        </p>
+                      )}
                       <div className="relative">
                         <input
                           type="text"
@@ -1402,7 +1516,7 @@ export const PassengerApp: React.FC<PassengerAppProps> = ({ compactDemo = false 
                             type="button"
                             disabled={!cfg.enabled}
                             onClick={() => setVehicleType(vt)}
-                            className={`p-2.5 rounded-xl border text-center transition-colors flex flex-col items-center gap-1 cursor-pointer ${
+                            className={`p-2 sm:p-2.5 rounded-xl border text-center transition-colors flex flex-col items-center gap-1 cursor-pointer ${
                               !cfg.enabled
                                 ? 'opacity-40 cursor-not-allowed border-slate-200 dark:border-slate-800'
                                 : selected
@@ -1410,8 +1524,8 @@ export const PassengerApp: React.FC<PassengerAppProps> = ({ compactDemo = false 
                                 : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 hover:border-slate-300'
                             }`}
                           >
-                            <VehicleIcon type={vt} className="w-5 h-5" />
-                            <span className="text-[11px] font-semibold text-slate-900 dark:text-white whitespace-nowrap">
+                            <VehicleIcon type={vt} className="w-5 h-5 shrink-0" />
+                            <span className="text-[10px] sm:text-[11px] font-semibold text-slate-900 dark:text-white whitespace-nowrap">
                               {vehicleLabel(vt, lang)}
                             </span>
                             <span className="text-[10px] font-mono-nums text-slate-500 dark:text-slate-400">
@@ -1622,10 +1736,13 @@ export const PassengerApp: React.FC<PassengerAppProps> = ({ compactDemo = false 
                     </div>
 
                     {activeRide.offers.filter((o) => o.status === 'pending').length === 0 ? (
-                      <div className="p-6 text-center rounded-2xl border border-dashed border-slate-200 dark:border-slate-800 text-xs text-slate-500">
-                        {isCloudConnected
-                          ? `Live request broadcast to online KashGo drivers (${activeRide.city}). Waiting for offers...`
-                          : `Waiting for drivers in ${activeRide.city} to respond...`}
+                      <div className="p-6 text-center rounded-2xl border border-dashed border-slate-200 dark:border-slate-800 text-xs text-slate-500 space-y-1">
+                        <p>
+                          Live request sent to online KashGo drivers in {activeRide.city}. Waiting for offers...
+                        </p>
+                        <p className="text-[11px] font-medium text-[#16A34A]">
+                          {state.drivers.filter((d) => d.status === 'Approved' && d.isOnline).length} online driver(s) active across AJK
+                        </p>
                       </div>
                     ) : (
                       activeRide.offers
@@ -2033,40 +2150,65 @@ export const PassengerApp: React.FC<PassengerAppProps> = ({ compactDemo = false 
           {/* TAB 4: Profile */}
           {tab === 'profile' && (
             <div className="space-y-4">
-              <div className="p-4 rounded-2xl border border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3">
-                <div className="flex items-center gap-3">
+              <div className="p-4 rounded-2xl border border-slate-200 dark:border-slate-800 flex items-start justify-between gap-3">
+                <div className="flex items-start gap-3 min-w-0 flex-1">
                   <Avatar name={passenger.name} size="lg" />
-                  <div>
+                  <div className="min-w-0 flex-1">
                     {editingProfile ? (
-                      <div className="flex items-center gap-1.5">
+                      <div className="space-y-2">
                         <input
                           value={profileName}
                           onChange={(e) => setProfileName(e.target.value)}
-                          className="h-8 px-2 rounded-lg border border-slate-300 dark:border-slate-700 text-sm bg-white dark:bg-slate-950"
+                          placeholder="Full Name"
+                          className="w-full h-8 px-2.5 rounded-lg border border-slate-300 dark:border-slate-700 text-xs bg-white dark:bg-slate-950"
                         />
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setState((prev) => ({
-                              ...prev,
-                              passengers: prev.passengers.map((p) =>
-                                p.id === passenger.id ? { ...p, name: profileName } : p
-                              ),
-                            }));
-                            setEditingProfile(false);
-                          }}
-                          className="p-1.5 rounded-lg bg-[#16A34A] text-white cursor-pointer"
-                        >
-                          <Check className="w-3.5 h-3.5" />
-                        </button>
+                        <input
+                          type="tel"
+                          value={profilePhone}
+                          onChange={(e) => setProfilePhone(e.target.value)}
+                          placeholder="Phone (03xx-xxxxxxx)"
+                          className="w-full h-8 px-2.5 rounded-lg border border-slate-300 dark:border-slate-700 text-xs font-mono-nums bg-white dark:bg-slate-950"
+                        />
+                        <div className="flex items-center gap-1.5">
+                          <select
+                            value={profileCity}
+                            onChange={(e) => setProfileCity(e.target.value as CityName)}
+                            className="flex-1 h-8 px-2 rounded-lg border border-slate-300 dark:border-slate-700 text-xs bg-white dark:bg-slate-950"
+                          >
+                            {CITIES.map((c) => (
+                              <option key={c} value={c}>
+                                {c}
+                              </option>
+                            ))}
+                          </select>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              updatePassengerProfile(setState, passenger.id, {
+                                name: profileName,
+                                phone: profilePhone,
+                                city: profileCity,
+                              });
+                              setEditingProfile(false);
+                            }}
+                            className="h-8 px-3 rounded-lg bg-[#16A34A] text-white text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
+                          >
+                            <Check className="w-3.5 h-3.5" />
+                            <span>Save</span>
+                          </button>
+                        </div>
                       </div>
                     ) : (
-                      <h2 className="text-base font-bold">{passenger.name}</h2>
+                      <>
+                        <h2 className="text-base font-bold truncate">{passenger.name}</h2>
+                        <p className="text-xs text-slate-500 font-mono-nums">
+                          {passenger.phone || 'Add phone number in Edit'} · {passenger.city}
+                        </p>
+                        <p className="text-xs text-amber-500 font-semibold mt-0.5">
+                          ★ {passenger.rating} · {passenger.totalRides} rides
+                        </p>
+                      </>
                     )}
-                    <p className="text-xs text-slate-500 font-mono-nums">{passenger.phone}</p>
-                    <p className="text-xs text-amber-500 font-semibold mt-0.5">
-                      ★ {passenger.rating} · {passenger.totalRides} rides
-                    </p>
                   </div>
                 </div>
                 {!editingProfile && (
@@ -2074,9 +2216,11 @@ export const PassengerApp: React.FC<PassengerAppProps> = ({ compactDemo = false 
                     type="button"
                     onClick={() => {
                       setProfileName(passenger.name);
+                      setProfilePhone(passenger.phone);
+                      setProfileCity(passenger.city);
                       setEditingProfile(true);
                     }}
-                    className="text-xs font-semibold text-[#16A34A] cursor-pointer"
+                    className="text-xs font-semibold text-[#16A34A] cursor-pointer shrink-0"
                   >
                     Edit
                   </button>
@@ -2155,33 +2299,31 @@ export const PassengerApp: React.FC<PassengerAppProps> = ({ compactDemo = false 
                 </button>
               </div>
 
-              {!compactDemo && (
-                <div className="grid grid-cols-2 gap-2.5">
-                  <button
-                    type="button"
-                    onClick={() => switchRole('driver', false)}
-                    className="min-h-[44px] rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold hover:border-[#16A34A] cursor-pointer"
-                  >
-                    Switch to Driver
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setSession((s) => ({ ...s, activeRole: null, isDemoMode: false }));
-                    }}
-                    className="min-h-[44px] rounded-xl border border-red-200 dark:border-red-900 text-red-600 text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
-                  >
-                    <LogOut className="w-3.5 h-3.5" />
-                    <span>{t('logout', lang)}</span>
-                  </button>
-                </div>
-              )}
+              <div className="grid grid-cols-2 gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => switchRole('driver')}
+                  className="min-h-[44px] rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold hover:border-[#16A34A] cursor-pointer"
+                >
+                  Switch to Driver
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    void signOutCloud();
+                  }}
+                  className="min-h-[44px] rounded-xl border border-red-200 dark:border-red-900 text-red-600 text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  <LogOut className="w-3.5 h-3.5" />
+                  <span>{t('logout', lang)}</span>
+                </button>
+              </div>
             </div>
           )}
         </main>
 
         {/* Bottom Tab Bar */}
-        <nav className="h-16 border-t border-slate-200 dark:border-slate-800 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md grid grid-cols-4 items-center shrink-0 z-20">
+        <nav className="min-h-16 pt-1.5 pb-[max(0.375rem,env(safe-area-inset-bottom))] border-t border-slate-200 dark:border-slate-800 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md grid grid-cols-4 items-center shrink-0 z-20">
           {(
             [
               { id: 'home', label: t('home', lang), icon: Home },
@@ -2197,11 +2339,11 @@ export const PassengerApp: React.FC<PassengerAppProps> = ({ compactDemo = false 
                 key={item.id}
                 type="button"
                 onClick={() => setTab(item.id)}
-                className={`h-full flex flex-col items-center justify-center gap-1 cursor-pointer ${
+                className={`h-full flex flex-col items-center justify-center gap-0.5 cursor-pointer ${
                   active ? 'text-[#16A34A]' : 'text-slate-500 dark:text-slate-400'
                 }`}
               >
-                <Icon className="w-5 h-5" />
+                <Icon className="w-5 h-5 shrink-0" />
                 <span className="text-[10px] font-semibold">{item.label}</span>
               </button>
             );
@@ -2266,23 +2408,52 @@ export const PassengerApp: React.FC<PassengerAppProps> = ({ compactDemo = false 
           </div>
         )}
 
-        {/* Simulated Call Overlay */}
+        {/* Contact Driver Sheet */}
         {showCallOverlay && activeRide && (
-          <div className="absolute inset-0 z-40 bg-slate-950/95 text-white flex flex-col items-center justify-between p-8">
-            <div className="text-center space-y-2 pt-8">
-              <p className="text-xs text-green-400 font-semibold">KashGo Masked Call</p>
+          <div className="absolute inset-0 z-40 bg-black/50 backdrop-blur-xs flex items-end sm:items-center justify-center p-4">
+            <div className="w-full bg-white dark:bg-slate-900 rounded-2xl p-5 space-y-4 border border-slate-200 dark:border-slate-800 text-center">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-bold text-[#16A34A]">Contact Driver</span>
+                <button
+                  type="button"
+                  onClick={() => setShowCallOverlay(false)}
+                  className="w-8 h-8 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center justify-center cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
               <Avatar src={activeRide.driverPhoto} name={activeRide.driverName || 'Driver'} size="lg" className="mx-auto" />
-              <h3 className="text-xl font-bold pt-2">{activeRide.driverName}</h3>
-              <p className="text-sm text-slate-400 font-mono-nums">{activeRide.driverPhone}</p>
-              <p className="text-xs text-slate-400 pt-2">Calling...</p>
+              <div>
+                <h3 className="text-base font-bold">{activeRide.driverName}</h3>
+                <p className="text-xs text-slate-500">
+                  {activeRide.vehicleModel} · {activeRide.plateNumber}
+                </p>
+              </div>
+              {activeRide.driverPhone ? (
+                <a
+                  href={`tel:${activeRide.driverPhone.replace(/[^+\d]/g, '')}`}
+                  className="w-full min-h-[46px] rounded-xl bg-[#16A34A] hover:bg-green-700 text-white text-sm font-bold inline-flex items-center justify-center gap-2"
+                >
+                  <Phone className="w-4 h-4" />
+                  <span>Call {activeRide.driverPhone}</span>
+                </a>
+              ) : (
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  Direct phone number is kept private. Use In-App Chat to coordinate with your driver.
+                </p>
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  setShowCallOverlay(false);
+                  setShowChat(true);
+                }}
+                className="w-full min-h-[44px] rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-bold inline-flex items-center justify-center gap-2 hover:border-[#16A34A] cursor-pointer"
+              >
+                <MessageSquare className="w-4 h-4 text-[#16A34A]" />
+                <span>Message Driver in Chat</span>
+              </button>
             </div>
-            <button
-              type="button"
-              onClick={() => setShowCallOverlay(false)}
-              className="w-16 h-16 rounded-full bg-red-600 hover:bg-red-700 flex items-center justify-center shadow-lg cursor-pointer"
-            >
-              <PhoneCall className="w-7 h-7" />
-            </button>
           </div>
         )}
 

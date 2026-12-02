@@ -101,6 +101,8 @@
         "passengerComment": { "type": "string", "maxLength": 300 },
         "courierType": { "type": "string", "maxLength": 80 },
         "courierSize": { "type": "string", "enum": ["Small", "Medium", "Large"] },
+        "courierRecipientName": { "type": "string", "maxLength": 80 },
+        "courierFragile": { "type": "boolean" },
         "intercityMode": { "type": "string", "enum": ["private", "shared"] },
         "intercitySeats": { "type": "number" },
         "promoCode": { "type": "string", "maxLength": 24 },
