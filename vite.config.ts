@@ -12,6 +12,7 @@ export default defineConfig(() => {
       tailwindcss(),
       VitePWA({
         registerType: 'autoUpdate',
+        injectRegister: false,
         includeAssets: [
           'icon.svg',
           'apple-touch-icon.png',
@@ -25,12 +26,23 @@ export default defineConfig(() => {
           short_name: 'KashGo',
           description:
             'Fare-negotiation ride-hailing, city-to-city, and courier app across Azad Kashmir.',
+          lang: 'en',
+          dir: 'ltr',
           theme_color: '#16A34A',
           background_color: '#0f172a',
           display: 'standalone',
+          display_override: ['window-controls-overlay', 'standalone', 'minimal-ui'],
           orientation: 'portrait',
           start_url: '/',
           scope: '/',
+          categories: ['travel', 'navigation', 'utilities'],
+          prefer_related_applications: false,
+          launch_handler: {
+            client_mode: ['navigate-existing', 'auto'],
+          },
+          edge_side_panel: {
+            preferred_width: 480,
+          },
           icons: [
             {
               src: '/pwa-192x192.png',
@@ -51,10 +63,65 @@ export default defineConfig(() => {
               purpose: 'maskable',
             },
           ],
+          screenshots: [
+            {
+              src: '/screenshot-mobile-1.png',
+              sizes: '720x1280',
+              type: 'image/png',
+              form_factor: 'narrow',
+              label: 'Book rides across Azad Kashmir and propose your own fare',
+            },
+            {
+              src: '/screenshot-mobile-2.png',
+              sizes: '720x1280',
+              type: 'image/png',
+              form_factor: 'narrow',
+              label: 'Compare live driver counter-offers and pick your ride',
+            },
+            {
+              src: '/screenshot-wide.png',
+              sizes: '1280x720',
+              type: 'image/png',
+              form_factor: 'wide',
+              label: 'KashGo ride-hailing, intercity & courier platform',
+            },
+          ],
+          shortcuts: [
+            {
+              name: 'Book a Ride',
+              short_name: 'Book Ride',
+              description: 'Request a ride and propose your fare',
+              url: '/?role=passenger',
+              icons: [
+                {
+                  src: '/pwa-192x192.png',
+                  sizes: '192x192',
+                  type: 'image/png',
+                },
+              ],
+            },
+            {
+              name: 'Driver Mode',
+              short_name: 'Driver',
+              description: 'View live ride requests and send offers',
+              url: '/?role=driver',
+              icons: [
+                {
+                  src: '/pwa-192x192.png',
+                  sizes: '192x192',
+                  type: 'image/png',
+                },
+              ],
+            },
+          ],
         },
         workbox: {
+          cleanupOutdatedCaches: true,
+          clientsClaim: true,
+          skipWaiting: true,
           maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
+          globIgnores: ['assets/aistudio/**', 'screenshot-*.png'],
           runtimeCaching: [
             {
               urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,
