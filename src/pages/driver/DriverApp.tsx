@@ -43,6 +43,7 @@ import {
   updateRideStatus,
 } from '../../services/api';
 import { DRIVER_AVATARS, KASHMIR_PLACES } from '../../data/mockData';
+import { PWAInstallButton } from '../../components/PWAInstallButton';
 import { CityName, Ride, VehicleType } from '../../types';
 import { CITIES, formatPKR, formatShortDateTime, vehicleLabel } from '../../utils/helpers';
 import { t } from '../../utils/i18n';
@@ -63,14 +64,32 @@ export const DriverApp: React.FC<DriverAppProps> = ({
   startInRegistration = false,
   onFinishRegistration,
 }) => {
-  const { state, setState, session, setSession, toggleDarkMode, toggleLanguage, switchRole } =
-    useKashGo();
+  const {
+    state,
+    setState,
+    session,
+    setSession,
+    firebaseUser,
+    isCloudConnected,
+    toggleDarkMode,
+    toggleLanguage,
+    switchRole,
+  } = useKashGo();
   const lang = session.language;
 
-  const [showRegistration, setShowRegistration] = useState(startInRegistration);
+  const hasCloudDriverProfile =
+    !isCloudConnected ||
+    !firebaseUser ||
+    state.drivers.some((d) => d.id === firebaseUser.uid);
+
+  const [showRegistration, setShowRegistration] = useState(
+    startInRegistration || !hasCloudDriverProfile
+  );
   useEffect(() => {
-    setShowRegistration(startInRegistration);
-  }, [startInRegistration]);
+    if (startInRegistration || !hasCloudDriverProfile) {
+      setShowRegistration(true);
+    }
+  }, [startInRegistration, hasCloudDriverProfile]);
 
   const driver =
     state.drivers.find((d) => d.id === session.driverAuthId) || state.drivers[0];
@@ -100,7 +119,7 @@ export const DriverApp: React.FC<DriverAppProps> = ({
   const [topUpSuccessMsg, setTopUpSuccessMsg] = useState('');
 
   // Registration form state
-  const [regName, setRegName] = useState('');
+  const [regName, setRegName] = useState(firebaseUser?.displayName || '');
   const [regCnic, setRegCnic] = useState('82201-');
   const [regPhone, setRegPhone] = useState('0345-');
   const [regCity, setRegCity] = useState<CityName>('Muzaffarabad');
@@ -301,6 +320,7 @@ export const DriverApp: React.FC<DriverAppProps> = ({
             )}
             {!compactDemo && (
               <>
+                <PWAInstallButton lang={lang} compact />
                 <button
                   type="button"
                   onClick={toggleDarkMode}
@@ -330,8 +350,12 @@ export const DriverApp: React.FC<DriverAppProps> = ({
               <button
                 type="button"
                 onClick={() => {
-                  setShowRegistration(false);
                   onFinishRegistration?.();
+                  if (!hasCloudDriverProfile) {
+                    switchRole(null, false);
+                  } else {
+                    setShowRegistration(false);
+                  }
                 }}
                 className="text-xs font-semibold text-slate-500 hover:text-slate-900 cursor-pointer"
               >
@@ -482,20 +506,22 @@ export const DriverApp: React.FC<DriverAppProps> = ({
                         </div>
                       </div>
                     </div>
-                    <select
-                      value={driver.id}
-                      onChange={(e) =>
-                        setSession((s) => ({ ...s, driverAuthId: e.target.value }))
-                      }
-                      aria-label="Switch test driver"
-                      className="h-8 max-w-[130px] px-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-[11px]"
-                    >
-                      {state.drivers.map((d) => (
-                        <option key={d.id} value={d.id}>
-                          {d.name} ({d.status})
-                        </option>
-                      ))}
-                    </select>
+                    {!isCloudConnected && (
+                      <select
+                        value={driver.id}
+                        onChange={(e) =>
+                          setSession((s) => ({ ...s, driverAuthId: e.target.value }))
+                        }
+                        aria-label="Switch test driver"
+                        className="h-8 max-w-[130px] px-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-[11px]"
+                      >
+                        {state.drivers.map((d) => (
+                          <option key={d.id} value={d.id}>
+                            {d.name} ({d.status})
+                          </option>
+                        ))}
+                      </select>
+                    )}
                   </div>
 
                   {/* Announcements */}

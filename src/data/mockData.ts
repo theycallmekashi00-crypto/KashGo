@@ -609,8 +609,8 @@ export const INITIAL_ANNOUNCEMENTS: Announcement[] = [
 export const INITIAL_ADMIN_USERS: AdminUser[] = [
   {
     id: 'adm-1',
-    name: 'Kashif Mehmood (Owner)',
-    email: 'admin@kashgo.pk',
+    name: 'Kashif Farooq (Owner)',
+    email: 'kashikhan01',
     role: 'Super Admin',
     active: true,
     lastActive: new Date().toISOString(),

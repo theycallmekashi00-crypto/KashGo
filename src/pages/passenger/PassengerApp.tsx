@@ -74,6 +74,7 @@ import { KashGoLogo } from '../../components/KashGoLogo';
 import { Avatar } from '../../components/Avatar';
 import { SimulatedMap } from '../../components/SimulatedMap';
 import { VehicleIcon } from '../../components/VehicleIcon';
+import { PWAInstallButton } from '../../components/PWAInstallButton';
 
 const CATEGORY_LABEL: Record<PlaceCategory, string> = {
   stop: 'Stop',
@@ -98,12 +99,40 @@ interface PassengerAppProps {
 }
 
 export const PassengerApp: React.FC<PassengerAppProps> = ({ compactDemo = false }) => {
-  const { state, setState, session, setSession, toggleDarkMode, toggleLanguage, switchRole } =
-    useKashGo();
+  const {
+    state,
+    setState,
+    session,
+    setSession,
+    firebaseUser,
+    isCloudConnected,
+    toggleDarkMode,
+    toggleLanguage,
+    switchRole,
+  } = useKashGo();
   const lang = session.language;
 
-  const passenger =
-    state.passengers.find((p) => p.id === session.passengerAuthId) || state.passengers[0];
+  const passenger = useMemo(() => {
+    const found = state.passengers.find((p) => p.id === session.passengerAuthId);
+    if (found) return found;
+    if (isCloudConnected && firebaseUser) {
+      return {
+        id: firebaseUser.uid,
+        name: firebaseUser.displayName || 'KashGo Rider',
+        phone: firebaseUser.phoneNumber || '0300-6200000',
+        city: 'Muzaffarabad' as CityName,
+        rating: 5.0,
+        totalRides: 0,
+        status: 'Active' as const,
+        savedPlaces: [
+          { label: 'Home' as const, place: KASHMIR_PLACES[0] },
+          { label: 'Work' as const, place: KASHMIR_PLACES[4] },
+        ],
+        joinedAt: new Date().toISOString(),
+      };
+    }
+    return state.passengers[0];
+  }, [state.passengers, session.passengerAuthId, isCloudConnected, firebaseUser]);
 
   const [tab, setTab] = useState<PassengerTab>('home');
   const [city, setCity] = useState<CityName>(passenger.city || 'Muzaffarabad');
@@ -151,6 +180,19 @@ export const PassengerApp: React.FC<PassengerAppProps> = ({ compactDemo = false 
     () => state.rides.find((r) => r.id === activeRideId),
     [state.rides, activeRideId]
   );
+
+  // Restore active synced ride from Firestore if it arrives after mount
+  useEffect(() => {
+    if (activeRideId) return;
+    const synced = state.rides.find(
+      (r) =>
+        r.passengerId === passenger.id &&
+        ['searching', 'driver_arriving', 'driver_arrived', 'in_progress'].includes(r.status)
+    );
+    if (synced) {
+      setActiveRideId(synced.id);
+    }
+  }, [activeRideId, state.rides, passenger.id]);
 
   const availableTowns = useMemo(() => {
     const seen = new Set<string>();
@@ -211,13 +253,13 @@ export const PassengerApp: React.FC<PassengerAppProps> = ({ compactDemo = false 
     setOfferedFare(suggestedFare);
   }, [suggestedFare]);
 
-  // Auto-generate 3-4 simulated driver offers sequentially when searching
+  // Auto-generate 3-4 simulated driver offers sequentially when searching (offline/demo only)
   const simulatedRideTimersRef = useRef<number[]>([]);
   useEffect(() => {
     simulatedRideTimersRef.current.forEach((id) => window.clearTimeout(id));
     simulatedRideTimersRef.current = [];
 
-    if (!activeRide || activeRide.status !== 'searching') return;
+    if (!activeRide || activeRide.status !== 'searching' || isCloudConnected) return;
 
     const matchingDrivers = state.drivers
       .filter((d) => d.status === 'Approved' && d.isOnline)
@@ -638,6 +680,7 @@ export const PassengerApp: React.FC<PassengerAppProps> = ({ compactDemo = false 
             </select>
             {!compactDemo && (
               <>
+                <PWAInstallButton lang={lang} compact />
                 <button
                   type="button"
                   onClick={toggleDarkMode}
@@ -1580,7 +1623,9 @@ export const PassengerApp: React.FC<PassengerAppProps> = ({ compactDemo = false 
 
                     {activeRide.offers.filter((o) => o.status === 'pending').length === 0 ? (
                       <div className="p-6 text-center rounded-2xl border border-dashed border-slate-200 dark:border-slate-800 text-xs text-slate-500">
-                        Waiting for drivers in {activeRide.city} to respond...
+                        {isCloudConnected
+                          ? `Live request broadcast to online KashGo drivers (${activeRide.city}). Waiting for offers...`
+                          : `Waiting for drivers in ${activeRide.city} to respond...`}
                       </div>
                     ) : (
                       activeRide.offers

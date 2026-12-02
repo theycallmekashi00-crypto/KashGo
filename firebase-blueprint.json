@@ -1,0 +1,315 @@
+{
+  "entities": {
+    "Passenger": {
+      "title": "Passenger",
+      "description": "Registered KashGo passenger profile with isolated PII.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "phone": { "type": "string", "minLength": 4, "maxLength": 24 },
+        "city": { "type": "string", "enum": ["Muzaffarabad", "Mirpur", "Kotli", "Bagh", "Rawalakot"] },
+        "rating": { "type": "number" },
+        "totalRides": { "type": "number" },
+        "status": { "type": "string", "enum": ["Active", "Blocked"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "name", "phone", "city", "rating", "totalRides", "status", "createdAt", "updatedAt"]
+    },
+    "DriverPublic": {
+      "title": "DriverPublic",
+      "description": "Non-PII operational driver profile visible for ride matching and maps.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "city": { "type": "string", "enum": ["Muzaffarabad", "Mirpur", "Kotli", "Bagh", "Rawalakot"] },
+        "vehicleType": { "type": "string", "enum": ["bike", "rickshaw", "car", "ac_car"] },
+        "vehicleModel": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "plateNumber": { "type": "string", "minLength": 2, "maxLength": 24 },
+        "photo": { "type": "string", "minLength": 1, "maxLength": 500 },
+        "status": { "type": "string", "enum": ["Pending", "Approved", "Rejected", "Suspended"] },
+        "rejectionReason": { "type": "string", "maxLength": 240 },
+        "isOnline": { "type": "boolean" },
+        "rating": { "type": "number" },
+        "totalTrips": { "type": "number" },
+        "x": { "type": "number" },
+        "y": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "name", "city", "vehicleType", "vehicleModel", "plateNumber", "photo", "status", "isOnline", "rating", "totalTrips", "x", "y", "createdAt", "updatedAt"]
+    },
+    "DriverPrivate": {
+      "title": "DriverPrivate",
+      "description": "Isolated PII, CNIC, license documents, and wallet balance owned strictly by the driver and admins.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "phone": { "type": "string", "minLength": 4, "maxLength": 24 },
+        "cnic": { "type": "string", "minLength": 5, "maxLength": 24 },
+        "licenseDoc": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "vehicleDoc": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "walletBalance": { "type": "number" },
+        "totalEarnings": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "phone", "cnic", "licenseDoc", "vehicleDoc", "walletBalance", "totalEarnings", "createdAt", "updatedAt"]
+    },
+    "Ride": {
+      "title": "Ride",
+      "description": "Live ride, intercity, or courier request and negotiation state.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "serviceType": { "type": "string", "enum": ["ride", "intercity", "courier"] },
+        "passengerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "passengerName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "passengerRating": { "type": "number" },
+        "driverUid": { "type": "string", "maxLength": 128 },
+        "driverName": { "type": "string", "maxLength": 80 },
+        "driverPhoto": { "type": "string", "maxLength": 500 },
+        "driverRating": { "type": "number" },
+        "vehicleType": { "type": "string", "enum": ["bike", "rickshaw", "car", "ac_car"] },
+        "vehicleModel": { "type": "string", "maxLength": 80 },
+        "plateNumber": { "type": "string", "maxLength": 24 },
+        "city": { "type": "string", "enum": ["Muzaffarabad", "Mirpur", "Kotli", "Bagh", "Rawalakot"] },
+        "pickupName": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "pickupTown": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "pickupArea": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "pickupLat": { "type": "number" },
+        "pickupLng": { "type": "number" },
+        "dropoffName": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "dropoffTown": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "dropoffArea": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "dropoffLat": { "type": "number" },
+        "dropoffLng": { "type": "number" },
+        "distanceKm": { "type": "number" },
+        "suggestedFare": { "type": "number" },
+        "offeredFare": { "type": "number" },
+        "finalFare": { "type": "number" },
+        "commissionAmount": { "type": "number" },
+        "driverPayout": { "type": "number" },
+        "payoutSettled": { "type": "boolean" },
+        "paymentMethod": { "type": "string", "enum": ["cash", "jazzcash", "easypaisa"] },
+        "status": { "type": "string", "enum": ["searching", "driver_arriving", "driver_arrived", "in_progress", "completed", "cancelled"] },
+        "cancelReason": { "type": "string", "maxLength": 240 },
+        "cancelledBy": { "type": "string", "enum": ["passenger", "driver", "admin"] },
+        "passengerRatingGiven": { "type": "number" },
+        "passengerComment": { "type": "string", "maxLength": 300 },
+        "courierType": { "type": "string", "maxLength": 80 },
+        "courierSize": { "type": "string", "enum": ["Small", "Medium", "Large"] },
+        "intercityMode": { "type": "string", "enum": ["private", "shared"] },
+        "intercitySeats": { "type": "number" },
+        "promoCode": { "type": "string", "maxLength": 24 },
+        "discountAmount": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "serviceType", "passengerUid", "passengerName", "passengerRating", "vehicleType", "city", "pickupName", "pickupTown", "pickupArea", "pickupLat", "pickupLng", "dropoffName", "dropoffTown", "dropoffArea", "dropoffLat", "dropoffLng", "distanceKm", "suggestedFare", "offeredFare", "finalFare", "commissionAmount", "driverPayout", "payoutSettled", "paymentMethod", "status", "createdAt", "updatedAt"]
+    },
+    "RideOffer": {
+      "title": "RideOffer",
+      "description": "Driver fare offer on a searching ride.",
+      "type": "object",
+      "properties": {
+        "rideId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "passengerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "driverUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "driverName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "driverPhoto": { "type": "string", "minLength": 1, "maxLength": 500 },
+        "driverRating": { "type": "number" },
+        "driverTrips": { "type": "number" },
+        "vehicleType": { "type": "string", "enum": ["bike", "rickshaw", "car", "ac_car"] },
+        "vehicleModel": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "plateNumber": { "type": "string", "minLength": 2, "maxLength": 24 },
+        "etaMinutes": { "type": "number" },
+        "offeredFare": { "type": "number" },
+        "status": { "type": "string", "enum": ["pending", "accepted", "declined", "expired"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["rideId", "passengerUid", "driverUid", "driverName", "driverPhoto", "driverRating", "driverTrips", "vehicleType", "vehicleModel", "plateNumber", "etaMinutes", "offeredFare", "status", "createdAt", "updatedAt"]
+    },
+    "RideMessage": {
+      "title": "RideMessage",
+      "description": "In-ride chat message between passenger and assigned driver.",
+      "type": "object",
+      "properties": {
+        "passengerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "driverUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "senderUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "senderRole": { "type": "string", "enum": ["passenger", "driver"] },
+        "senderName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "text": { "type": "string", "minLength": 1, "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["passengerUid", "driverUid", "senderUid", "senderRole", "senderName", "text", "createdAt"]
+    },
+    "WalletTransaction": {
+      "title": "WalletTransaction",
+      "description": "Driver wallet ledger entry for top-ups, commissions, and admin adjustments.",
+      "type": "object",
+      "properties": {
+        "driverUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "driverName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "type": { "type": "string", "enum": ["commission_deduction", "topup", "admin_adjustment"] },
+        "method": { "type": "string", "enum": ["jazzcash", "easypaisa", "cash_office"] },
+        "amount": { "type": "number" },
+        "balanceAfter": { "type": "number" },
+        "note": { "type": "string", "minLength": 1, "maxLength": 240 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["driverUid", "driverName", "type", "amount", "balanceAfter", "note", "createdAt"]
+    },
+    "SOSAlert": {
+      "title": "SOSAlert",
+      "description": "Emergency SOS trigger during a ride.",
+      "type": "object",
+      "properties": {
+        "reporterUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "rideId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "triggeredBy": { "type": "string", "enum": ["passenger", "driver"] },
+        "passengerName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "driverName": { "type": "string", "maxLength": 80 },
+        "city": { "type": "string", "enum": ["Muzaffarabad", "Mirpur", "Kotli", "Bagh", "Rawalakot"] },
+        "locationLabel": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "x": { "type": "number" },
+        "y": { "type": "number" },
+        "status": { "type": "string", "enum": ["Active", "Handled"] },
+        "notes": { "type": "string", "maxLength": 300 },
+        "handledBy": { "type": "string", "maxLength": 80 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["reporterUid", "rideId", "triggeredBy", "passengerName", "city", "locationLabel", "x", "y", "status", "createdAt", "updatedAt"]
+    },
+    "SupportTicket": {
+      "title": "SupportTicket",
+      "description": "Customer or driver support inquiry.",
+      "type": "object",
+      "properties": {
+        "senderUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "senderRole": { "type": "string", "enum": ["passenger", "driver"] },
+        "senderName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "rideId": { "type": "string", "maxLength": 128 },
+        "subject": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "message": { "type": "string", "minLength": 1, "maxLength": 1000 },
+        "status": { "type": "string", "enum": ["Open", "In Progress", "Resolved"] },
+        "adminReply": { "type": "string", "maxLength": 1000 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["senderUid", "senderRole", "senderName", "subject", "message", "status", "createdAt", "updatedAt"]
+    },
+    "PricingConfig": {
+      "title": "PricingConfig",
+      "description": "Global KashGo pricing, commission percentage, minimum wallet balance, and enabled service cities.",
+      "type": "object",
+      "properties": {
+        "commissionPercent": { "type": "number" },
+        "minWalletBalance": { "type": "number" },
+        "minOfferPercentDelta": { "type": "number" },
+        "maxOfferPercentDelta": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["commissionPercent", "minWalletBalance", "minOfferPercentDelta", "maxOfferPercentDelta", "updatedAt"]
+    },
+    "PromoCode": {
+      "title": "PromoCode",
+      "description": "Discount promo code managed by Admin.",
+      "type": "object",
+      "properties": {
+        "code": { "type": "string", "minLength": 2, "maxLength": 24, "pattern": "^[A-Z0-9_\\-]+$" },
+        "discountPercent": { "type": "number" },
+        "maxDiscountPkr": { "type": "number" },
+        "enabled": { "type": "boolean" },
+        "usageCount": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["code", "discountPercent", "maxDiscountPkr", "enabled", "usageCount", "createdAt", "updatedAt"]
+    },
+    "Announcement": {
+      "title": "Announcement",
+      "description": "Broadcast announcement from Admin to passengers or drivers.",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "message": { "type": "string", "minLength": 1, "maxLength": 600 },
+        "target": { "type": "string", "enum": ["all", "passengers", "drivers"] },
+        "sentBy": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["title", "message", "target", "sentBy", "createdAt"]
+    },
+    "AdminMember": {
+      "title": "AdminMember",
+      "description": "Trusted admin UID registry.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "minLength": 3, "maxLength": 120 },
+        "role": { "type": "string", "enum": ["Super Admin", "Support Agent"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "role", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/passengers/{passengerId}": {
+      "schema": { "$ref": "#/entities/Passenger" },
+      "description": "Isolated passenger profile & contact details keyed by Firebase UID."
+    },
+    "/drivers_public/{driverId}": {
+      "schema": { "$ref": "#/entities/DriverPublic" },
+      "description": "Public operational driver status and vehicle metadata (no PII)."
+    },
+    "/drivers_private/{driverId}": {
+      "schema": { "$ref": "#/entities/DriverPrivate" },
+      "description": "Driver phone, CNIC, license docs, and commission wallet balance."
+    },
+    "/rides/{rideId}": {
+      "schema": { "$ref": "#/entities/Ride" },
+      "description": "Ride requests, live fares, and lifecycle state."
+    },
+    "/rides/{rideId}/offers/{offerId}": {
+      "schema": { "$ref": "#/entities/RideOffer" },
+      "description": "Driver fare counter-offers attached to a ride."
+    },
+    "/rides/{rideId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/RideMessage" },
+      "description": "Real-time chat messages scoped to a ride."
+    },
+    "/wallet_transactions/{txId}": {
+      "schema": { "$ref": "#/entities/WalletTransaction" },
+      "description": "Immutable driver wallet ledger transactions."
+    },
+    "/sos_alerts/{alertId}": {
+      "schema": { "$ref": "#/entities/SOSAlert" },
+      "description": "Emergency SOS alerts reported during rides."
+    },
+    "/support_tickets/{ticketId}": {
+      "schema": { "$ref": "#/entities/SupportTicket" },
+      "description": "Passenger and driver support tickets."
+    },
+    "/config/{docId}": {
+      "schema": { "$ref": "#/entities/PricingConfig" },
+      "description": "App pricing and commission configuration document."
+    },
+    "/promos/{promoId}": {
+      "schema": { "$ref": "#/entities/PromoCode" },
+      "description": "Enabled promo codes."
+    },
+    "/announcements/{annId}": {
+      "schema": { "$ref": "#/entities/Announcement" },
+      "description": "System-wide announcements."
+    },
+    "/admins/{adminId}": {
+      "schema": { "$ref": "#/entities/AdminMember" },
+      "description": "Delegated Admin UID documents."
+    }
+  }
+}

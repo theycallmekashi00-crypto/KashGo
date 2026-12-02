@@ -20,14 +20,52 @@ import {
 } from '../types';
 import { calculateDistanceKm } from '../utils/helpers';
 import { computeSuggestedFare, DRIVER_AVATARS, KASHMIR_PLACES } from '../data/mockData';
+import { auth } from '../firebase';
+import {
+  isLiveCloudUser,
+  syncAcceptOfferToCloud,
+  syncAdminDriverStatusToCloud,
+  syncAdminPassengerStatusToCloud,
+  syncAnnouncementToCloud,
+  syncCancelRideToCloud,
+  syncChatMessageToCloud,
+  syncCreateRideToCloud,
+  syncDeclineOfferToCloud,
+  syncDirectAcceptRideToCloud,
+  syncDriverOnlineToCloud,
+  syncDriverRegistrationToCloud,
+  syncDriverWalletTopupToCloud,
+  syncHandleSOSToCloud,
+  syncPricingConfigToCloud,
+  syncPromoToCloud,
+  syncRaiseFareToCloud,
+  syncRateRideToCloud,
+  syncReplyTicketToCloud,
+  syncRideStatusToCloud,
+  syncSOSToCloud,
+  syncSubmitOfferToCloud,
+  syncTicketToCloud,
+} from './firebaseSync';
+
+const pendingCloudTasks = new Map<string, number>();
+function scheduleCloudSync(key: string, task: () => Promise<void>): void {
+  if (!isLiveCloudUser()) return;
+  const existing = pendingCloudTasks.get(key);
+  if (existing) window.clearTimeout(existing);
+  const timer = window.setTimeout(() => {
+    pendingCloudTasks.delete(key);
+    void task().catch(() => {
+      // Handled by handleFirestoreError logging
+    });
+  }, 30);
+  pendingCloudTasks.set(key, timer);
+}
 
 /**
  * KashGo Service Layer (/services/api.ts)
  * -----------------------------------------------------------------------------
- * All backend-like mutations live here and operate against the shared React
- * state store. To connect a production backend (Firebase, Supabase, or REST API)
- * or port to Flutter, replace the state updater body of each function with an
- * async network call while preserving the function signatures and types.
+ * Operates optimistically against shared React state AND syncs to Firebase
+ * Firestore in real time whenever signed in with Google Auth.
  */
 
 type SetKashGoState = React.Dispatch<React.SetStateAction<KashGoState>>;
@@ -66,7 +104,7 @@ export function createRideRequest(
   const isCourier = input.serviceType === 'courier';
   const isIntercity = input.serviceType === 'intercity';
   const prefix = isCourier ? 'KC' : isIntercity ? 'KI' : 'KG';
-  const rideId = `${prefix}-${Math.floor(1100 + Math.random() * 8800)}`;
+  const rideId = `${prefix}-${Date.now().toString().slice(-4)}${Math.floor(10 + Math.random() * 89)}`;
   const now = new Date().toISOString();
   const distanceKm = calculateDistanceKm(input.pickup, input.dropoff);
 
@@ -127,6 +165,8 @@ export function createRideRequest(
       createdAt: now,
     };
 
+    scheduleCloudSync(`create-ride:${rideId}`, () => syncCreateRideToCloud(newRide));
+
     return {
       ...prev,
       rides: [newRide, ...prev.rides],
@@ -186,6 +226,10 @@ export function submitOffer(
       createdAt: now,
     };
 
+    scheduleCloudSync(`offer:${rideId}:${offer.id}`, () =>
+      syncSubmitOfferToCloud(rideId, ride.passengerId, offer)
+    );
+
     return {
       ...prev,
       rides: prev.rides.map((r) =>
@@ -229,6 +273,10 @@ export function acceptOffer(
     const discountedFinal = Math.max(
       50,
       offer.offeredFare - (ride.discountAmount || 0)
+    );
+
+    scheduleCloudSync(`accept-offer:${rideId}:${offerId}`, () =>
+      syncAcceptOfferToCloud(rideId, offer, discountedFinal)
     );
 
     return {
@@ -303,6 +351,10 @@ export function acceptPassengerFareDirectly(
       createdAt: now,
     };
 
+    scheduleCloudSync(`direct-accept:${rideId}`, () =>
+      syncDirectAcceptRideToCloud(rideId, driver, finalFare)
+    );
+
     return {
       ...prev,
       rides: prev.rides.map((r) =>
@@ -343,6 +395,9 @@ export function declineOffer(
   rideId: string,
   offerId: string
 ): void {
+  scheduleCloudSync(`decline-offer:${rideId}:${offerId}`, () =>
+    syncDeclineOfferToCloud(rideId, offerId)
+  );
   setState((prev) => ({
     ...prev,
     rides: prev.rides.map((r) =>
@@ -362,27 +417,34 @@ export function raiseFareOffer(
   newFare: number
 ): void {
   const now = new Date().toISOString();
-  setState((prev) => ({
-    ...prev,
-    rides: prev.rides.map((r) =>
-      r.id === rideId
-        ? {
-            ...r,
-            offeredFare: newFare,
-            finalFare: Math.max(50, newFare - (r.discountAmount || 0)),
-            offers: [],
-            timeline: [
-              ...r.timeline,
-              { label: `Passenger raised fare offer to Rs. ${newFare}`, timestamp: now, actor: r.passengerName },
-            ],
-          }
-        : r
-    ),
-    activityLogs: [
-      makeLog('ride', 'Passenger', `Raised fare for ride ${rideId} to Rs. ${newFare}`),
-      ...prev.activityLogs,
-    ],
-  }));
+  setState((prev) => {
+    const ride = prev.rides.find((r) => r.id === rideId);
+    const nextFinal = Math.max(50, newFare - (ride?.discountAmount || 0));
+    scheduleCloudSync(`raise-fare:${rideId}`, () =>
+      syncRaiseFareToCloud(rideId, newFare, nextFinal)
+    );
+    return {
+      ...prev,
+      rides: prev.rides.map((r) =>
+        r.id === rideId
+          ? {
+              ...r,
+              offeredFare: newFare,
+              finalFare: Math.max(50, newFare - (r.discountAmount || 0)),
+              offers: [],
+              timeline: [
+                ...r.timeline,
+                { label: `Passenger raised fare offer to Rs. ${newFare}`, timestamp: now, actor: r.passengerName },
+              ],
+            }
+          : r
+      ),
+      activityLogs: [
+        makeLog('ride', 'Passenger', `Raised fare for ride ${rideId} to Rs. ${newFare}`),
+        ...prev.activityLogs,
+      ],
+    };
+  });
 }
 
 export function updateRideStatus(
@@ -439,6 +501,21 @@ export function updateRideStatus(
             createdAt: now,
           }
         : null;
+
+    scheduleCloudSync(`ride-status:${rideId}:${status}`, () =>
+      syncRideStatusToCloud({
+        rideId,
+        status,
+        commissionAmount,
+        driverPayout,
+        driverUid: targetDriver?.id,
+        newWalletBalance,
+        newTotalEarnings: targetDriver ? targetDriver.totalEarnings + driverPayout : undefined,
+        newTotalTrips: targetDriver ? targetDriver.totalTrips + 1 : undefined,
+        minWalletBalance: prev.pricing.minWalletBalance,
+        commissionTx,
+      })
+    );
 
     return {
       ...prev,
@@ -507,6 +584,9 @@ export function cancelRide(
   actorName: string
 ): void {
   const now = new Date().toISOString();
+  scheduleCloudSync(`cancel-ride:${rideId}`, () =>
+    syncCancelRideToCloud(rideId, reason, cancelledBy)
+  );
   setState((prev) => ({
     ...prev,
     rides: prev.rides.map((r) =>
@@ -536,6 +616,7 @@ export function rateRide(
   rating: number,
   comment: string
 ): void {
+  scheduleCloudSync(`rate-ride:${rideId}`, () => syncRateRideToCloud(rideId, rating, comment));
   setState((prev) => ({
     ...prev,
     rides: prev.rides.map((r) =>
@@ -552,26 +633,43 @@ export function sendChatMessage(
   text: string
 ): void {
   const now = new Date().toISOString();
-  setState((prev) => ({
-    ...prev,
-    rides: prev.rides.map((r) =>
-      r.id === rideId
-        ? {
-            ...r,
-            chatMessages: [
-              ...r.chatMessages,
-              {
-                id: `msg-${Date.now()}-${Math.floor(Math.random() * 999)}`,
-                senderRole,
-                senderName,
-                text,
-                timestamp: now,
-              },
-            ],
-          }
-        : r
-    ),
-  }));
+  const msgId = `msg-${Date.now()}-${Math.floor(Math.random() * 999)}`;
+  setState((prev) => {
+    const ride = prev.rides.find((r) => r.id === rideId);
+    if (ride?.driverId) {
+      scheduleCloudSync(`chat:${msgId}`, () =>
+        syncChatMessageToCloud({
+          rideId,
+          passengerUid: ride.passengerId,
+          driverUid: ride.driverId!,
+          messageId: msgId,
+          senderRole,
+          senderName,
+          text,
+        })
+      );
+    }
+    return {
+      ...prev,
+      rides: prev.rides.map((r) =>
+        r.id === rideId
+          ? {
+              ...r,
+              chatMessages: [
+                ...r.chatMessages,
+                {
+                  id: msgId,
+                  senderRole,
+                  senderName,
+                  text,
+                  timestamp: now,
+                },
+              ],
+            }
+          : r
+      ),
+    };
+  });
 }
 
 export interface RegisterDriverInput {
@@ -591,8 +689,10 @@ export function registerDriver(
   setState: SetKashGoState,
   input: RegisterDriverInput
 ): Driver {
+  const driverId =
+    isLiveCloudUser() && auth.currentUser?.uid ? auth.currentUser.uid : `drv-${Date.now()}`;
   const newDriver: Driver = {
-    id: `drv-${Date.now()}`,
+    id: driverId,
     name: input.name,
     phone: input.phone,
     cnic: input.cnic,
@@ -614,6 +714,8 @@ export function registerDriver(
     joinedAt: new Date().toISOString(),
   };
 
+  scheduleCloudSync(`drv-reg:${newDriver.id}`, () => syncDriverRegistrationToCloud(newDriver));
+
   setState((prev) => ({
     ...prev,
     drivers: [newDriver, ...prev.drivers],
@@ -631,6 +733,9 @@ export function approveDriver(
   driverId: string,
   adminName = 'Super Admin'
 ): void {
+  scheduleCloudSync(`drv-status:${driverId}`, () =>
+    syncAdminDriverStatusToCloud(driverId, 'Approved')
+  );
   setState((prev) => {
     const drv = prev.drivers.find((d) => d.id === driverId);
     if (!drv) return prev;
@@ -653,6 +758,9 @@ export function rejectDriver(
   reason: string,
   adminName = 'Super Admin'
 ): void {
+  scheduleCloudSync(`drv-status:${driverId}`, () =>
+    syncAdminDriverStatusToCloud(driverId, 'Rejected', reason)
+  );
   setState((prev) => {
     const drv = prev.drivers.find((d) => d.id === driverId);
     if (!drv) return prev;
@@ -676,6 +784,9 @@ export function suspendDriver(
   driverId: string,
   adminName = 'Super Admin'
 ): void {
+  scheduleCloudSync(`drv-status:${driverId}`, () =>
+    syncAdminDriverStatusToCloud(driverId, 'Suspended')
+  );
   setState((prev) => {
     const drv = prev.drivers.find((d) => d.id === driverId);
     if (!drv) return prev;
@@ -697,6 +808,9 @@ export function unsuspendDriver(
   driverId: string,
   adminName = 'Super Admin'
 ): void {
+  scheduleCloudSync(`drv-status:${driverId}`, () =>
+    syncAdminDriverStatusToCloud(driverId, 'Approved')
+  );
   setState((prev) => {
     const drv = prev.drivers.find((d) => d.id === driverId);
     if (!drv) return prev;
@@ -718,11 +832,14 @@ export function toggleDriverOnline(setState: SetKashGoState, driverId: string): 
     ...prev,
     drivers: prev.drivers.map((d) => {
       if (d.id !== driverId || d.status !== 'Approved') return d;
-      // Cannot go online if wallet balance is below Admin's minimum limit
       if (!d.isOnline && d.walletBalance < prev.pricing.minWalletBalance) {
         return d;
       }
-      return { ...d, isOnline: !d.isOnline };
+      const nextOnline = !d.isOnline;
+      scheduleCloudSync(`drv-online:${driverId}`, () =>
+        syncDriverOnlineToCloud(driverId, nextOnline)
+      );
+      return { ...d, isOnline: nextOnline };
     }),
   }));
 }
@@ -755,6 +872,10 @@ export function topUpDriverWallet(
       } · Ref #${ref}`,
       createdAt: now,
     };
+
+    scheduleCloudSync(`topup:${tx.id}`, () =>
+      syncDriverWalletTopupToCloud(driverId, nextBalance, tx)
+    );
 
     return {
       ...prev,
@@ -802,6 +923,10 @@ export function adjustDriverWallet(
       createdAt: now,
     };
 
+    scheduleCloudSync(`adj:${tx.id}`, () =>
+      syncDriverWalletTopupToCloud(driverId, nextBalance, tx)
+    );
+
     return {
       ...prev,
       drivers: prev.drivers.map((d) =>
@@ -837,6 +962,9 @@ export function togglePassengerBlock(
     const psg = prev.passengers.find((p) => p.id === passengerId);
     if (!psg) return prev;
     const nextStatus = psg.status === 'Active' ? 'Blocked' : 'Active';
+    scheduleCloudSync(`psg-status:${passengerId}`, () =>
+      syncAdminPassengerStatusToCloud(passengerId, nextStatus)
+    );
     return {
       ...prev,
       passengers: prev.passengers.map((p) =>
@@ -875,6 +1003,8 @@ export function triggerSOS(
     createdAt: new Date().toISOString(),
   };
 
+  scheduleCloudSync(`sos:${id}`, () => syncSOSToCloud(alert));
+
   setState((prev) => ({
     ...prev,
     sosAlerts: [alert, ...prev.sosAlerts],
@@ -898,6 +1028,9 @@ export function handleSOS(
   adminName = 'Super Admin'
 ): void {
   const now = new Date().toISOString();
+  scheduleCloudSync(`sos-handle:${sosId}`, () =>
+    syncHandleSOSToCloud(sosId, notes, adminName)
+  );
   setState((prev) => ({
     ...prev,
     sosAlerts: prev.sosAlerts.map((a) =>
@@ -934,6 +1067,8 @@ export function createSupportTicket(
     updatedAt: now,
   };
 
+  scheduleCloudSync(`ticket:${id}`, () => syncTicketToCloud(ticket));
+
   setState((prev) => ({
     ...prev,
     tickets: [ticket, ...prev.tickets],
@@ -954,6 +1089,9 @@ export function replySupportTicket(
   adminName = 'Support Agent'
 ): void {
   const now = new Date().toISOString();
+  scheduleCloudSync(`ticket-reply:${ticketId}`, () =>
+    syncReplyTicketToCloud(ticketId, reply, status)
+  );
   setState((prev) => ({
     ...prev,
     tickets: prev.tickets.map((t) =>
@@ -996,6 +1134,7 @@ export function updatePricingSettings(
   pricing: PricingSettings,
   adminName = 'Super Admin'
 ): void {
+  scheduleCloudSync('config:pricing', () => syncPricingConfigToCloud(pricing));
   setState((prev) => ({
     ...prev,
     pricing,
@@ -1021,6 +1160,7 @@ export function createPromoCode(
     enabled: true,
     usageCount: 0,
   };
+  scheduleCloudSync(`promo:${promo.id}`, () => syncPromoToCloud(promo));
   setState((prev) => ({
     ...prev,
     promos: [promo, ...prev.promos],
@@ -1038,7 +1178,12 @@ export function togglePromoCode(
 ): void {
   setState((prev) => ({
     ...prev,
-    promos: prev.promos.map((p) => (p.id === promoId ? { ...p, enabled: !p.enabled } : p)),
+    promos: prev.promos.map((p) => {
+      if (p.id !== promoId) return p;
+      const updated = { ...p, enabled: !p.enabled };
+      scheduleCloudSync(`promo:${promoId}`, () => syncPromoToCloud(updated));
+      return updated;
+    }),
     activityLogs: [
       makeLog('promo', adminName, `Toggled promo code status`),
       ...prev.activityLogs,
@@ -1061,6 +1206,7 @@ export function sendAnnouncement(
     sentBy,
     createdAt: new Date().toISOString(),
   };
+  scheduleCloudSync(`ann:${ann.id}`, () => syncAnnouncementToCloud(ann));
   setState((prev) => ({
     ...prev,
     announcements: [ann, ...prev.announcements],

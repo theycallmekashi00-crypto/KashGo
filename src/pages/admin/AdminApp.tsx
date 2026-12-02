@@ -90,8 +90,17 @@ interface AdminAppProps {
 }
 
 export const AdminApp: React.FC<AdminAppProps> = ({ compactDemo = false }) => {
-  const { state, setState, session, setSession, toggleDarkMode, toggleLanguage, switchRole } =
-    useKashGo();
+  const {
+    state,
+    setState,
+    session,
+    setSession,
+    isCloudConnected,
+    signInWithGoogleForRole,
+    toggleDarkMode,
+    toggleLanguage,
+    switchRole,
+  } = useKashGo();
 
   const [section, setSection] = useState<AdminSection>('dashboard');
   const [sidebarOpen, setSidebarOpen] = useState(false);
@@ -389,8 +398,18 @@ export const AdminApp: React.FC<AdminAppProps> = ({ compactDemo = false }) => {
             </div>
           </div>
 
-          {/* Simulation Helper Panel + Theme */}
+          {/* Simulation Helper Panel + Live DB Connect + Theme */}
           <div className="flex items-center gap-1.5 shrink-0 overflow-x-auto">
+            {!compactDemo && !isCloudConnected && (
+              <button
+                type="button"
+                onClick={() => void signInWithGoogleForRole('admin')}
+                className="h-8 px-2.5 rounded-lg bg-[#16A34A] hover:bg-green-700 text-white text-[11px] font-bold inline-flex items-center gap-1 whitespace-nowrap cursor-pointer"
+              >
+                <ShieldCheck className="w-3.5 h-3.5" />
+                <span>Connect Live DB</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={() => simulateRandomRide(setState, state)}

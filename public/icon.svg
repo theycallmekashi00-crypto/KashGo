@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <defs>
+    <linearGradient id="kgBg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#16A34A" />
+      <stop offset="100%" stop-color="#15803D" />
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="112" fill="url(#kgBg)" />
+  <!-- Stylized Kashmir mountain + road route pin -->
+  <path
+    d="M256 96c-75.1 0-136 60.9-136 136 0 96.4 118.2 197.8 123.2 202.1a19.7 19.7 0 0 0 25.6 0C273.8 429.8 392 328.4 392 232c0-75.1-60.9-136-136-136Z"
+    fill="#FFFFFF"
+  />
+  <!-- Inner emerald route circle & mountain peak -->
+  <circle cx="256" cy="228" r="68" fill="#16A34A" />
+  <path
+    d="M206 254 L240 206 L262 234 L278 214 L306 254 Z"
+    fill="#FFFFFF"
+  />
+  <circle cx="290" cy="196" r="10" fill="#FDE047" />
+</svg>

@@ -12,6 +12,7 @@ import {
   UserPlus,
 } from 'lucide-react';
 import { KashGoLogo } from '../components/KashGoLogo';
+import { PWAInstallButton } from '../components/PWAInstallButton';
 import { useKashGo } from '../store/KashGoContext';
 import { KASHMIR_HERO_IMAGE, KASHMIR_PLACES } from '../data/mockData';
 import { Role } from '../types';
@@ -22,9 +23,22 @@ export const LandingLogin: React.FC<{
   openAdminPrompt?: boolean;
   onCloseAdminPrompt?: () => void;
 }> = ({ onStartDriverRegistration, openAdminPrompt = false, onCloseAdminPrompt }) => {
-  const { state, setState, session, setSession, toggleDarkMode, toggleLanguage, switchRole } =
-    useKashGo();
+  const {
+    state,
+    setState,
+    session,
+    setSession,
+    firebaseUser,
+    isCloudConnected,
+    signInWithGoogleForRole,
+    signOutCloud,
+    toggleDarkMode,
+    toggleLanguage,
+    switchRole,
+  } = useKashGo();
   const lang = session.language;
+  const [googleLoading, setGoogleLoading] = useState(false);
+  const [googleError, setGoogleError] = useState('');
 
   const [selectedRole, setSelectedRole] = useState<Role | null>(
     openAdminPrompt ? 'admin' : null
@@ -34,6 +48,7 @@ export const LandingLogin: React.FC<{
   useEffect(() => {
     if (openAdminPrompt) {
       setSelectedRole('admin');
+      setAdminError('');
     }
   }, [openAdminPrompt]);
   const [phone, setPhone] = useState('0300-6200000');
@@ -43,8 +58,8 @@ export const LandingLogin: React.FC<{
   const [otpError, setOtpError] = useState('');
 
   // Admin login fields
-  const [adminEmail, setAdminEmail] = useState('admin@kashgo.pk');
-  const [adminPassword, setAdminPassword] = useState('admin123');
+  const [adminEmail, setAdminEmail] = useState('');
+  const [adminPassword, setAdminPassword] = useState('');
   const [adminError, setAdminError] = useState('');
 
   const handleOpenRole = (role: Role) => {
@@ -53,11 +68,26 @@ export const LandingLogin: React.FC<{
     setOtp('');
     setOtpError('');
     setAdminError('');
+    setGoogleError('');
     if (role === 'passenger') {
       setPhone('0300-6200000');
       setPassengerName('Ayesha Farooq');
     } else if (role === 'driver') {
       setPhone('0345-5100000');
+    }
+  };
+
+  const handleGoogleLogin = async (role: Role) => {
+    setGoogleError('');
+    setGoogleLoading(true);
+    const res = await signInWithGoogleForRole(role);
+    setGoogleLoading(false);
+    if (!res.ok) {
+      setGoogleError(res.error || 'Google Sign-In failed');
+      return;
+    }
+    if (role === 'driver' && res.needsDriverSignup) {
+      onStartDriverRegistration();
     }
   };
 
@@ -144,16 +174,21 @@ export const LandingLogin: React.FC<{
 
   const handleAdminSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (adminEmail.trim().toLowerCase() === 'admin@kashgo.pk' && adminPassword === 'admin123') {
+    const enteredUser = adminEmail.trim().toLowerCase();
+    if (
+      (enteredUser === 'kashikhan01' || enteredUser === 'theycallmekashi00@gmail.com') &&
+      adminPassword === '0078699k'
+    ) {
       setAdminError('');
+      onCloseAdminPrompt?.();
       setSession((s) => ({
         ...s,
-        adminAuthEmail: adminEmail.trim(),
+        adminAuthEmail: enteredUser,
         activeRole: 'admin',
         isDemoMode: false,
       }));
     } else {
-      setAdminError('Invalid credentials. Use admin@kashgo.pk / admin123');
+      setAdminError('Invalid username or password.');
     }
   };
 
@@ -196,6 +231,7 @@ export const LandingLogin: React.FC<{
           </nav>
 
           <div className="flex items-center gap-2 shrink-0">
+            <PWAInstallButton lang={lang} />
             <button
               type="button"
               onClick={toggleLanguage}
@@ -240,20 +276,39 @@ export const LandingLogin: React.FC<{
                 <div className="pt-2 flex flex-wrap items-center gap-3">
                   <button
                     type="button"
-                    onClick={() => switchRole('passenger', true)}
+                    disabled={googleLoading}
+                    onClick={() => handleGoogleLogin('passenger')}
                     className="min-h-[48px] px-6 py-3 rounded-xl bg-[#16A34A] hover:bg-green-700 text-white font-semibold text-sm inline-flex items-center gap-2.5 shadow-sm transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                   >
-                    <Columns3 className="w-4 h-4" />
-                    <span>{t('demoMode', lang)}</span>
+                    <User className="w-4 h-4" />
+                    <span>
+                      {googleLoading
+                        ? 'Connecting...'
+                        : isCloudConnected && firebaseUser
+                        ? `Book a Ride (${firebaseUser.displayName?.split(' ')[0] || 'Live'})`
+                        : `${t('passenger', lang)} · Live Login`}
+                    </span>
                   </button>
                   <button
                     type="button"
-                    onClick={() => handleOpenRole('passenger')}
-                    className="min-h-[48px] px-5 py-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-100 font-semibold text-sm transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                    onClick={() => handleOpenRole('driver')}
+                    className="min-h-[48px] px-5 py-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-100 font-semibold text-sm inline-flex items-center gap-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                   >
-                    {t('passenger', lang)} Login
+                    <Car className="w-4 h-4 text-[#16A34A]" />
+                    <span>{t('driver', lang)}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => switchRole('passenger', true)}
+                    className="min-h-[48px] px-4 py-3 rounded-xl border border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300 hover:border-[#16A34A] font-medium text-xs inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    <Columns3 className="w-3.5 h-3.5" />
+                    <span>{t('demoMode', lang)}</span>
                   </button>
                 </div>
+                {googleError && !selectedRole && (
+                  <p className="text-xs text-red-600 dark:text-red-400 font-medium">{googleError}</p>
+                )}
                 <p className="text-xs text-slate-500 dark:text-slate-400">
                   {t('demoModeDesc', lang)}
                 </p>
@@ -364,54 +419,80 @@ export const LandingLogin: React.FC<{
               </div>
 
               {selectedRole === 'admin' ? (
-                <form onSubmit={handleAdminSubmit} className="space-y-4">
-                  <div>
-                    <h2 className="text-xl font-bold text-slate-900 dark:text-white">
-                      {t('adminLogin', lang)}
-                    </h2>
-                    <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-                      Demo credentials: admin@kashgo.pk / admin123
-                    </p>
-                  </div>
+                <div className="space-y-4">
+                  <form onSubmit={handleAdminSubmit} className="space-y-4">
+                    <div>
+                      <h2 className="text-xl font-bold text-slate-900 dark:text-white">
+                        {t('adminLogin', lang)}
+                      </h2>
+                      <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                        Kashif Farooq · Owner &amp; Admin Portal
+                      </p>
+                    </div>
 
-                  <div className="space-y-1.5">
-                    <label className="text-xs font-medium text-slate-700 dark:text-slate-300">
-                      {t('email', lang)}
-                    </label>
-                    <input
-                      type="email"
-                      value={adminEmail}
-                      onChange={(e) => setAdminEmail(e.target.value)}
-                      className="w-full h-11 px-3.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm focus:outline-none focus:ring-2 focus:ring-[#16A34A]"
-                      required
-                    />
-                  </div>
+                    <div className="space-y-1.5">
+                      <label className="text-xs font-medium text-slate-700 dark:text-slate-300">
+                        Username
+                      </label>
+                      <input
+                        type="text"
+                        autoComplete="username"
+                        placeholder="Enter admin username"
+                        value={adminEmail}
+                        onChange={(e) => setAdminEmail(e.target.value)}
+                        className="w-full h-11 px-3.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm focus:outline-none focus:ring-2 focus:ring-[#16A34A]"
+                        required
+                      />
+                    </div>
 
-                  <div className="space-y-1.5">
-                    <label className="text-xs font-medium text-slate-700 dark:text-slate-300">
-                      {t('password', lang)}
-                    </label>
-                    <input
-                      type="password"
-                      value={adminPassword}
-                      onChange={(e) => setAdminPassword(e.target.value)}
-                      className="w-full h-11 px-3.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm focus:outline-none focus:ring-2 focus:ring-[#16A34A]"
-                      required
-                    />
-                  </div>
+                    <div className="space-y-1.5">
+                      <label className="text-xs font-medium text-slate-700 dark:text-slate-300">
+                        {t('password', lang)}
+                      </label>
+                      <input
+                        type="password"
+                        autoComplete="current-password"
+                        placeholder="Enter password"
+                        value={adminPassword}
+                        onChange={(e) => setAdminPassword(e.target.value)}
+                        className="w-full h-11 px-3.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm focus:outline-none focus:ring-2 focus:ring-[#16A34A]"
+                        required
+                      />
+                    </div>
 
-                  {adminError && (
-                    <p className="text-xs text-red-600 dark:text-red-400 font-medium">{adminError}</p>
-                  )}
+                    {adminError && (
+                      <p className="text-xs text-red-600 dark:text-red-400 font-medium">{adminError}</p>
+                    )}
+
+                    <button
+                      type="submit"
+                      className="w-full min-h-[46px] rounded-xl bg-[#16A34A] hover:bg-green-700 text-white font-semibold text-sm inline-flex items-center justify-center gap-2 transition-colors cursor-pointer"
+                    >
+                      <Lock className="w-4 h-4" />
+                      <span>{t('signIn', lang)}</span>
+                    </button>
+                  </form>
+
+                  <div className="relative flex py-1 items-center">
+                    <div className="flex-grow border-t border-slate-200 dark:border-slate-800" />
+                    <span className="shrink mx-3 text-[11px] text-slate-400">or live cloud sync</span>
+                    <div className="flex-grow border-t border-slate-200 dark:border-slate-800" />
+                  </div>
 
                   <button
-                    type="submit"
-                    className="w-full min-h-[46px] rounded-xl bg-[#16A34A] hover:bg-green-700 text-white font-semibold text-sm inline-flex items-center justify-center gap-2 transition-colors cursor-pointer"
+                    type="button"
+                    disabled={googleLoading}
+                    onClick={() => handleGoogleLogin('admin')}
+                    className="w-full min-h-[46px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 hover:border-[#16A34A] text-slate-900 dark:text-white font-semibold text-sm inline-flex items-center justify-center gap-2 transition-colors cursor-pointer"
                   >
-                    <Lock className="w-4 h-4" />
-                    <span>{t('signIn', lang)}</span>
+                    <span>
+                      {googleLoading ? 'Connecting Google...' : 'Sign in with Google (Live Admin)'}
+                    </span>
                   </button>
-                </form>
+                  {googleError && (
+                    <p className="text-xs text-red-600 dark:text-red-400 font-medium">{googleError}</p>
+                  )}
+                </div>
               ) : (
                 <div className="space-y-5">
                   <div>
@@ -420,8 +501,44 @@ export const LandingLogin: React.FC<{
                       {t('phoneLogin', lang)}
                     </h2>
                     <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-                      Simulated OTP — enter any 4 digits (e.g. 1234)
+                      Sign in with Google for live multi-phone sync, or use simulated OTP for offline demo.
                     </p>
+                  </div>
+
+                  {/* Live Google Sign-In */}
+                  <div className="space-y-2">
+                    <button
+                      type="button"
+                      disabled={googleLoading}
+                      onClick={() => handleGoogleLogin(selectedRole)}
+                      className="w-full min-h-[46px] rounded-xl bg-slate-900 dark:bg-white hover:opacity-90 text-white dark:text-slate-900 font-semibold text-sm inline-flex items-center justify-center gap-2 transition-opacity cursor-pointer"
+                    >
+                      <span>
+                        {googleLoading
+                          ? 'Signing in...'
+                          : isCloudConnected && firebaseUser
+                          ? `Continue as ${firebaseUser.displayName || firebaseUser.email}`
+                          : 'Continue with Google (Live Sync)'}
+                      </span>
+                    </button>
+                    {isCloudConnected && (
+                      <button
+                        type="button"
+                        onClick={signOutCloud}
+                        className="w-full text-[11px] text-slate-500 hover:text-red-600 cursor-pointer"
+                      >
+                        Switch / Sign out Google account
+                      </button>
+                    )}
+                    {googleError && (
+                      <p className="text-xs text-red-600 dark:text-red-400 font-medium">{googleError}</p>
+                    )}
+                  </div>
+
+                  <div className="relative flex items-center">
+                    <div className="flex-grow border-t border-slate-200 dark:border-slate-800" />
+                    <span className="shrink mx-3 text-[11px] text-slate-400">or quick demo OTP</span>
+                    <div className="flex-grow border-t border-slate-200 dark:border-slate-800" />
                   </div>
 
                   {/* Quick-select existing profiles for testing */}

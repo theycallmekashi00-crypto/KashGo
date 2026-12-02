@@ -1,4 +1,6 @@
 import React, { createContext, useContext, useEffect, useMemo, useState } from 'react';
+import { onAuthStateChanged, signInWithPopup, signOut, User } from 'firebase/auth';
+import { doc, getDoc } from 'firebase/firestore';
 import {
   ActivityLogEntry,
   AdminUser,
@@ -27,6 +29,14 @@ import {
   INITIAL_TICKETS,
   INITIAL_WALLET_TRANSACTIONS,
 } from '../data/mockData';
+import { auth, db, googleProvider } from '../firebase';
+import {
+  ADMIN_BOOTSTRAP_EMAIL,
+  ensurePassengerDoc,
+  seedCloudDefaultsIfNeeded,
+  subscribeLiveCloudData,
+  subscribeRideSubcollections,
+} from '../services/firebaseSync';
 
 export interface KashGoState {
   drivers: Driver[];
@@ -57,6 +67,11 @@ interface KashGoContextValue {
   setState: React.Dispatch<React.SetStateAction<KashGoState>>;
   session: SessionState;
   setSession: React.Dispatch<React.SetStateAction<SessionState>>;
+  firebaseUser: User | null;
+  authReady: boolean;
+  isCloudConnected: boolean;
+  signInWithGoogleForRole: (role: Role) => Promise<{ ok: boolean; needsDriverSignup?: boolean; error?: string }>;
+  signOutCloud: () => Promise<void>;
   toggleDarkMode: () => void;
   toggleLanguage: () => void;
   setLanguage: (lang: Language) => void;
@@ -67,7 +82,9 @@ const KashGoContext = createContext<KashGoContextValue | undefined>(undefined);
 
 export function playSOSChime(): void {
   try {
-    const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+    const AudioCtx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
     if (!AudioCtx) return;
     const ctx = new AudioCtx();
     const now = ctx.currentTime;
@@ -107,12 +124,275 @@ export const KashGoProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const [session, setSession] = useState<SessionState>({
     activeRole: null,
     isDemoMode: false,
-    passengerAuthId: 'psg-1', // Default ready for quick demo
+    passengerAuthId: 'psg-1',
     driverAuthId: 'drv-1',
     adminAuthEmail: null,
     language: 'en',
     darkMode: false,
   });
+
+  const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
+  const [authReady, setAuthReady] = useState(false);
+
+  const isCloudConnected = Boolean(firebaseUser && firebaseUser.emailVerified);
+
+  // Listen to Firebase Auth state
+  useEffect(() => {
+    const unsub = onAuthStateChanged(auth, (user) => {
+      setFirebaseUser(user);
+      setAuthReady(true);
+      if (user && user.emailVerified) {
+        setSession((prev) => ({
+          ...prev,
+          passengerAuthId: user.uid,
+          driverAuthId: user.uid,
+          adminAuthEmail:
+            user.email?.toLowerCase() === ADMIN_BOOTSTRAP_EMAIL ? user.email : prev.adminAuthEmail,
+        }));
+      }
+    });
+    return () => unsub();
+  }, []);
+
+  // Attach real-time Firestore listeners only after Firebase Auth is confirmed
+  useEffect(() => {
+    if (!authReady || !firebaseUser || !firebaseUser.emailVerified) return;
+
+    const isAdminUser = firebaseUser.email?.toLowerCase() === ADMIN_BOOTSTRAP_EMAIL;
+    if (isAdminUser) {
+      void seedCloudDefaultsIfNeeded(
+        INITIAL_PRICING_SETTINGS,
+        INITIAL_PROMOS,
+        INITIAL_ANNOUNCEMENTS
+      );
+    }
+
+    const unsub = subscribeLiveCloudData(firebaseUser.uid, isAdminUser, {
+      onPricing: (pricing) => setState((prev) => ({ ...prev, pricing })),
+      onPromos: (cloudPromos) =>
+        setState((prev) => {
+          const merged = [...cloudPromos];
+          prev.promos.forEach((p) => {
+            if (!merged.some((cp) => cp.code === p.code)) merged.push(p);
+          });
+          return { ...prev, promos: merged };
+        }),
+      onAnnouncements: (cloudAnns) =>
+        setState((prev) => ({ ...prev, announcements: cloudAnns })),
+      onPassengers: (cloudPassengers) =>
+        setState((prev) => {
+          const map = new Map(prev.passengers.map((p) => [p.id, p]));
+          cloudPassengers.forEach((cp) => map.set(cp.id, cp));
+          return { ...prev, passengers: Array.from(map.values()) };
+        }),
+      onDrivers: (cloudDrivers) =>
+        setState((prev) => {
+          const map = new Map(prev.drivers.map((d) => [d.id, d]));
+          cloudDrivers.forEach((cd) => map.set(cd.id, cd));
+          return { ...prev, drivers: Array.from(map.values()) };
+        }),
+      onRides: (cloudRides) =>
+        setState((prev) => {
+          const map = new Map(prev.rides.map((r) => [r.id, r]));
+          cloudRides.forEach((cr) => {
+            const existing = map.get(cr.id);
+            map.set(cr.id, {
+              ...cr,
+              offers: existing?.offers?.length ? existing.offers : cr.offers,
+              chatMessages: existing?.chatMessages?.length
+                ? existing.chatMessages
+                : cr.chatMessages,
+              timeline:
+                existing?.timeline && existing.timeline.length > cr.timeline.length
+                  ? existing.timeline
+                  : cr.timeline,
+            });
+          });
+          const list = Array.from(map.values()).sort(
+            (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+          );
+          return { ...prev, rides: list };
+        }),
+      onWalletTransactions: (cloudTx) =>
+        setState((prev) => {
+          const map = new Map(prev.walletTransactions.map((t) => [t.id, t]));
+          cloudTx.forEach((ct) => map.set(ct.id, ct));
+          return { ...prev, walletTransactions: Array.from(map.values()) };
+        }),
+      onSOS: (cloudAlerts) =>
+        setState((prev) => {
+          const map = new Map(prev.sosAlerts.map((a) => [a.id, a]));
+          cloudAlerts.forEach((ca) => map.set(ca.id, ca));
+          return { ...prev, sosAlerts: Array.from(map.values()) };
+        }),
+      onTickets: (cloudTickets) =>
+        setState((prev) => {
+          const map = new Map(prev.tickets.map((tk) => [tk.id, tk]));
+          cloudTickets.forEach((ct) => map.set(ct.id, ct));
+          return { ...prev, tickets: Array.from(map.values()) };
+        }),
+    });
+
+    return () => unsub();
+  }, [authReady, firebaseUser]);
+
+  // Real-time subcollection listeners (offers + chat messages) for active/searching cloud rides
+  const trackedRideKey = useMemo(() => {
+    if (!authReady || !firebaseUser || !firebaseUser.emailVerified) return '';
+    const isAdminUser = firebaseUser.email?.toLowerCase() === ADMIN_BOOTSTRAP_EMAIL;
+    return state.rides
+      .filter(
+        (r) =>
+          ['searching', 'driver_arriving', 'driver_arrived', 'in_progress'].includes(r.status) &&
+          (isAdminUser ||
+            r.passengerId === firebaseUser.uid ||
+            r.driverId === firebaseUser.uid ||
+            (r.status === 'searching' && !/^KG-10\d{2}$/.test(r.id)))
+      )
+      .map((r) => `${r.id}:${r.status}:${r.passengerId}:${r.driverId || ''}`)
+      .join('|');
+  }, [authReady, firebaseUser, state.rides]);
+
+  useEffect(() => {
+    if (!trackedRideKey || !firebaseUser || !firebaseUser.emailVerified) return;
+    const isAdminUser = firebaseUser.email?.toLowerCase() === ADMIN_BOOTSTRAP_EMAIL;
+    const activeCloudRides = state.rides.filter(
+      (r) =>
+        ['searching', 'driver_arriving', 'driver_arrived', 'in_progress'].includes(r.status) &&
+        (isAdminUser ||
+          r.passengerId === firebaseUser.uid ||
+          r.driverId === firebaseUser.uid ||
+          (r.status === 'searching' && !/^KG-10\d{2}$/.test(r.id)))
+    );
+
+    const unsubs = activeCloudRides.map((ride) =>
+      subscribeRideSubcollections(
+        ride,
+        firebaseUser.uid,
+        isAdminUser,
+        (rideId, cloudOffers) => {
+          setState((prev) => ({
+            ...prev,
+            rides: prev.rides.map((r) => {
+              if (r.id !== rideId) return r;
+              // Keep latest offer per driverId from cloud
+              const byDriver = new Map(cloudOffers.map((o) => [o.driverId, o]));
+              r.offers.forEach((localOff) => {
+                if (!byDriver.has(localOff.driverId) && !cloudOffers.length) {
+                  byDriver.set(localOff.driverId, localOff);
+                }
+              });
+              const merged = Array.from(byDriver.values()).sort(
+                (a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime()
+              );
+              return { ...r, offers: merged };
+            }),
+          }));
+        },
+        (rideId, cloudMessages) => {
+          setState((prev) => ({
+            ...prev,
+            rides: prev.rides.map((r) =>
+              r.id === rideId ? { ...r, chatMessages: cloudMessages } : r
+            ),
+          }));
+        }
+      )
+    );
+
+    return () => {
+      unsubs.forEach((u) => u());
+    };
+  }, [trackedRideKey, firebaseUser]);
+
+  const signInWithGoogleForRole = async (
+    role: Role
+  ): Promise<{ ok: boolean; needsDriverSignup?: boolean; error?: string }> => {
+    try {
+      const result = await signInWithPopup(auth, googleProvider);
+      const user = result.user;
+
+      if (!user.emailVerified) {
+        return { ok: false, error: 'Google account email must be verified.' };
+      }
+
+      if (role === 'admin') {
+        const isBootstrap = user.email?.toLowerCase() === ADMIN_BOOTSTRAP_EMAIL;
+        let isDelegatedAdmin = false;
+        if (!isBootstrap) {
+          try {
+            const snap = await getDoc(doc(db, 'admins', user.uid));
+            isDelegatedAdmin = snap.exists();
+          } catch {
+            isDelegatedAdmin = false;
+          }
+        }
+        if (!isBootstrap && !isDelegatedAdmin) {
+          return {
+            ok: false,
+            error: `Access restricted. Sign in with ${ADMIN_BOOTSTRAP_EMAIL} for Admin access.`,
+          };
+        }
+        setSession((s) => ({
+          ...s,
+          adminAuthEmail: user.email || ADMIN_BOOTSTRAP_EMAIL,
+          activeRole: 'admin',
+          isDemoMode: false,
+        }));
+        return { ok: true };
+      }
+
+      if (role === 'passenger') {
+        await ensurePassengerDoc({
+          uid: user.uid,
+          name: user.displayName || 'KashGo Rider',
+          phone: user.phoneNumber || '0300-6200000',
+          city: 'Muzaffarabad',
+        });
+        setSession((s) => ({
+          ...s,
+          passengerAuthId: user.uid,
+          activeRole: 'passenger',
+          isDemoMode: false,
+        }));
+        return { ok: true };
+      }
+
+      // Driver role
+      let hasDriverProfile = false;
+      try {
+        const drvSnap = await getDoc(doc(db, 'drivers_public', user.uid));
+        hasDriverProfile = drvSnap.exists();
+      } catch {
+        hasDriverProfile = false;
+      }
+
+      setSession((s) => ({
+        ...s,
+        driverAuthId: user.uid,
+        activeRole: 'driver',
+        isDemoMode: false,
+      }));
+      return { ok: true, needsDriverSignup: !hasDriverProfile };
+    } catch (error) {
+      return {
+        ok: false,
+        error: error instanceof Error ? error.message : 'Google Sign-In cancelled or failed.',
+      };
+    }
+  };
+
+  const signOutCloud = async (): Promise<void> => {
+    await signOut(auth);
+    setSession((s) => ({
+      ...s,
+      activeRole: null,
+      isDemoMode: false,
+      passengerAuthId: 'psg-1',
+      driverAuthId: 'drv-1',
+      adminAuthEmail: null,
+    }));
+  };
 
   // Sync dark mode class on <html>
   useEffect(() => {
@@ -170,12 +450,17 @@ export const KashGoProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       setState,
       session,
       setSession,
+      firebaseUser,
+      authReady,
+      isCloudConnected,
+      signInWithGoogleForRole,
+      signOutCloud,
       toggleDarkMode,
       toggleLanguage,
       setLanguage,
       switchRole,
     }),
-    [state, session]
+    [state, session, firebaseUser, authReady, isCloudConnected]
   );
 
   return <KashGoContext.Provider value={value}>{children}</KashGoContext.Provider>;
