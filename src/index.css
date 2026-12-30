@@ -57,6 +57,12 @@
 .leaflet-container {
   font-family: var(--font-body);
   background: #eef4ee;
+  touch-action: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.leaflet-tile-pane {
+  will-change: transform;
 }
 
 .leaflet-container .leaflet-tile,

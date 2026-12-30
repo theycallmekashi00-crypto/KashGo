@@ -116,6 +116,15 @@ export interface Ride {
   cancelledBy?: 'passenger' | 'driver' | 'admin';
   passengerRatingGiven?: number;
   passengerComment?: string;
+  driverRatingGiven?: number;
+  driverComment?: string;
+  rideOtp?: string;
+  commissionRatePercent?: number;
+  commissionTierLabel?: string;
+  scheduledAt?: string;
+  isRoundTrip?: boolean;
+  bookedForName?: string;
+  bookedForPhone?: string;
   offers: RideOffer[];
   chatMessages: ChatMessage[];
   timeline: RideTimelineEvent[];
@@ -127,6 +136,7 @@ export interface Driver {
   id: string;
   name: string;
   phone: string;
+  phoneVerified?: boolean;
   cnic: string;
   city: CityName;
   vehicleType: VehicleType;
@@ -145,6 +155,7 @@ export interface Driver {
   x: number;
   y: number;
   joinedAt: string;
+  policyAcceptedAt?: string;
 }
 
 export interface SavedPlace {
@@ -156,6 +167,7 @@ export interface Passenger {
   id: string;
   name: string;
   phone: string;
+  phoneVerified?: boolean;
   city: CityName;
   rating: number;
   totalRides: number;
@@ -218,7 +230,10 @@ export interface PromoCode {
 }
 
 export interface PricingSettings {
-  commissionPercent: number;
+  commissionPercent: number; // Standard commission % (<= premiumThresholdPkr, default 5%)
+  premiumCommissionPercent?: number; // Premium commission % (> premiumThresholdPkr, default 10%)
+  premiumThresholdPkr?: number; // Default Rs. 1,000
+  onboardingZeroCommissionDays?: number; // Default 30 days 0% onboarding offer
   minWalletBalance: number;
   minOfferPercentDelta: number; // e.g. -30 means -30%
   maxOfferPercentDelta: number; // e.g. 50 means +50%

@@ -30,7 +30,14 @@ service cloud.firestore {
     }
 
     function isTokenAdmin() {
-      return isVerified() && request.auth.token.email == 'theycallmekashi00@gmail.com';
+      return isVerified() && (
+        request.auth.token.email == 'safarekashmir0@gmail.com' ||
+        request.auth.token.email == 'theycallmekashi00@gmail.com'
+      );
+    }
+
+    function hasVerifiedPhoneClaim() {
+      return ('phone_number' in request.auth.token) && request.auth.token.phone_number is string;
     }
 
     function isAdmin() {
@@ -52,11 +59,12 @@ service cloud.firestore {
           'uid', 'name', 'phone', 'city', 'rating', 'totalRides', 'status', 'createdAt', 'updatedAt'
         ])
         && data.keys().hasOnly([
-          'uid', 'name', 'phone', 'city', 'rating', 'totalRides', 'status', 'createdAt', 'updatedAt'
+          'uid', 'name', 'phone', 'phoneVerified', 'city', 'rating', 'totalRides', 'status', 'createdAt', 'updatedAt'
         ])
         && isValidId(data.uid)
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 80
         && data.phone is string && data.phone.size() >= 4 && data.phone.size() <= 24
+        && (!('phoneVerified' in data) || data.phoneVerified is bool)
         && isValidCity(data.city)
         && data.rating is number && data.rating >= 1 && data.rating <= 5
         && data.totalRides is number && data.totalRides >= 0
@@ -97,10 +105,11 @@ service cloud.firestore {
           'uid', 'phone', 'cnic', 'licenseDoc', 'vehicleDoc', 'walletBalance', 'totalEarnings', 'createdAt', 'updatedAt'
         ])
         && data.keys().hasOnly([
-          'uid', 'phone', 'cnic', 'licenseDoc', 'vehicleDoc', 'walletBalance', 'totalEarnings', 'createdAt', 'updatedAt'
+          'uid', 'phone', 'phoneVerified', 'cnic', 'licenseDoc', 'vehicleDoc', 'walletBalance', 'totalEarnings', 'createdAt', 'updatedAt'
         ])
         && isValidId(data.uid)
         && data.phone is string && data.phone.size() >= 4 && data.phone.size() <= 24
+        && (!('phoneVerified' in data) || data.phoneVerified is bool)
         && data.cnic is string && data.cnic.size() >= 5 && data.cnic.size() <= 24
         && data.licenseDoc is string && data.licenseDoc.size() >= 1 && data.licenseDoc.size() <= 120
         && data.vehicleDoc is string && data.vehicleDoc.size() >= 1 && data.vehicleDoc.size() <= 120
@@ -325,6 +334,7 @@ service cloud.firestore {
         && isValidPassenger(incoming())
         && incoming().uid == request.auth.uid
         && incoming().status == 'Active'
+        && (!('phoneVerified' in incoming()) || incoming().phoneVerified == false || hasVerifiedPhoneClaim())
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
       allow update: if isVerified() && isValidId(passengerId)
@@ -337,7 +347,8 @@ service cloud.firestore {
           (
             isOwner(passengerId)
             && incoming().status == existing().status
-            && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'phone', 'city', 'totalRides', 'updatedAt'])
+            && (!('phoneVerified' in incoming()) || incoming().phoneVerified == false || hasVerifiedPhoneClaim())
+            && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'phone', 'phoneVerified', 'city', 'totalRides', 'updatedAt'])
           )
         );
       allow delete: if isAdmin() && isValidId(passengerId);
@@ -391,6 +402,7 @@ service cloud.firestore {
         && isValidDriverPrivate(incoming())
         && incoming().uid == request.auth.uid
         && (isAdmin() || (incoming().walletBalance == 0 && incoming().totalEarnings == 0))
+        && (!('phoneVerified' in incoming()) || incoming().phoneVerified == false || hasVerifiedPhoneClaim())
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
       allow update: if isVerified() && isValidId(driverId)
@@ -402,7 +414,8 @@ service cloud.firestore {
           isAdmin() ||
           (
             isOwner(driverId)
-            && incoming().diff(existing()).affectedKeys().hasOnly(['phone', 'walletBalance', 'totalEarnings', 'updatedAt'])
+            && (!('phoneVerified' in incoming()) || incoming().phoneVerified == false || hasVerifiedPhoneClaim())
+            && incoming().diff(existing()).affectedKeys().hasOnly(['phone', 'phoneVerified', 'walletBalance', 'totalEarnings', 'updatedAt'])
           )
         );
       allow delete: if isAdmin() && isValidId(driverId);

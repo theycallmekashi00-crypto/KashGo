@@ -1,5 +1,15 @@
 import React, { createContext, useContext, useEffect, useMemo, useState } from 'react';
-import { onAuthStateChanged, signInWithPopup, signOut, User } from 'firebase/auth';
+import {
+  createUserWithEmailAndPassword,
+  onAuthStateChanged,
+  sendEmailVerification,
+  sendPasswordResetEmail,
+  signInWithEmailAndPassword,
+  signInWithPopup,
+  signOut,
+  updateProfile,
+  User,
+} from 'firebase/auth';
 import { doc, getDoc } from 'firebase/firestore';
 import {
   ActivityLogEntry,
@@ -25,6 +35,7 @@ import {
 import { auth, db, googleProvider } from '../firebase';
 import {
   ADMIN_BOOTSTRAP_EMAIL,
+  isAdminBootstrapEmail,
   ensurePassengerDoc,
   seedCloudDefaultsIfNeeded,
   subscribeLiveCloudData,
@@ -66,6 +77,22 @@ interface KashGoContextValue {
   cloudSyncError: string | null;
   clearCloudSyncError: () => void;
   signInWithGoogleForRole: (role: Role) => Promise<{ ok: boolean; needsDriverSignup?: boolean; error?: string }>;
+  signUpWithEmailForRole: (
+    role: Role,
+    name: string,
+    email: string,
+    password: string
+  ) => Promise<{ ok: boolean; needsEmailVerification?: boolean; error?: string }>;
+  signInWithEmailForRole: (
+    role: Role,
+    email: string,
+    password: string
+  ) => Promise<{ ok: boolean; needsEmailVerification?: boolean; needsDriverSignup?: boolean; error?: string }>;
+  resendVerificationEmail: () => Promise<{ ok: boolean; error?: string }>;
+  refreshEmailVerification: (
+    role: Role
+  ) => Promise<{ ok: boolean; verified?: boolean; needsDriverSignup?: boolean; error?: string }>;
+  sendPasswordReset: (email: string) => Promise<{ ok: boolean; error?: string }>;
   signOutCloud: () => Promise<void>;
   toggleDarkMode: () => void;
   toggleLanguage: () => void;
@@ -127,9 +154,11 @@ export const KashGoProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
   const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState(false);
+  const [emailVerifiedTick, setEmailVerifiedTick] = useState(0);
   const [cloudSyncError, setCloudSyncError] = useState<string | null>(null);
 
-  const isCloudConnected = Boolean(firebaseUser && firebaseUser.emailVerified);
+  const isEmailVerified = Boolean(firebaseUser && firebaseUser.emailVerified);
+  const isCloudConnected = isEmailVerified;
 
   useEffect(() => {
     return subscribeCloudSyncErrors((msg) => {
@@ -148,14 +177,14 @@ export const KashGoProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           passengerAuthId: user.uid,
           driverAuthId: user.uid,
           adminAuthEmail:
-            user.email?.toLowerCase() === ADMIN_BOOTSTRAP_EMAIL ? user.email : prev.adminAuthEmail,
+            isAdminBootstrapEmail(user.email) ? user.email || null : prev.adminAuthEmail,
         }));
       }
     });
     return () => unsub();
   }, []);
 
-  // Attach real-time Firestore listeners only after Firebase Auth is confirmed
+  // Attach real-time Firestore listeners only after Firebase Auth is confirmed & email verified
   useEffect(() => {
     if (!authReady || !firebaseUser || !firebaseUser.emailVerified) return;
 
@@ -163,7 +192,7 @@ export const KashGoProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     let unsubCloud: (() => void) | null = null;
 
     const startListeners = async () => {
-      let isAdminUser = firebaseUser.email?.toLowerCase() === ADMIN_BOOTSTRAP_EMAIL;
+      let isAdminUser = isAdminBootstrapEmail(firebaseUser.email);
       if (!isAdminUser) {
         try {
           const adminSnap = await getDoc(doc(db, 'admins', firebaseUser.uid));
@@ -226,12 +255,12 @@ export const KashGoProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       cancelled = true;
       unsubCloud?.();
     };
-  }, [authReady, firebaseUser]);
+  }, [authReady, firebaseUser, isEmailVerified, emailVerifiedTick]);
 
   // Real-time subcollection listeners (offers + chat messages) for active/searching cloud rides
   const trackedRideKey = useMemo(() => {
     if (!authReady || !firebaseUser || !firebaseUser.emailVerified) return '';
-    const isAdminUser = firebaseUser.email?.toLowerCase() === ADMIN_BOOTSTRAP_EMAIL;
+    const isAdminUser = isAdminBootstrapEmail(firebaseUser.email);
     return state.rides
       .filter(
         (r) =>
@@ -247,7 +276,7 @@ export const KashGoProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
   useEffect(() => {
     if (!trackedRideKey || !firebaseUser || !firebaseUser.emailVerified) return;
-    const isAdminUser = firebaseUser.email?.toLowerCase() === ADMIN_BOOTSTRAP_EMAIL;
+    const isAdminUser = isAdminBootstrapEmail(firebaseUser.email);
     const activeCloudRides = state.rides.filter(
       (r) =>
         ['searching', 'driver_arriving', 'driver_arrived', 'in_progress'].includes(r.status) &&
@@ -304,7 +333,7 @@ export const KashGoProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       const current = auth.currentUser;
       const canReuseCurrent =
         Boolean(current && current.emailVerified) &&
-        (role !== 'admin' || current?.email?.toLowerCase() === ADMIN_BOOTSTRAP_EMAIL);
+        (role !== 'admin' || isAdminBootstrapEmail(current?.email));
       const user = canReuseCurrent
         ? current!
         : (await signInWithPopup(auth, googleProvider)).user;
@@ -314,7 +343,7 @@ export const KashGoProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       }
 
       if (role === 'admin') {
-        const isBootstrap = user.email?.toLowerCase() === ADMIN_BOOTSTRAP_EMAIL;
+        const isBootstrap = isAdminBootstrapEmail(user.email);
         let isDelegatedAdmin = false;
         if (!isBootstrap) {
           try {
@@ -341,7 +370,7 @@ export const KashGoProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       if (role === 'passenger') {
         await ensurePassengerDoc({
           uid: user.uid,
-          name: user.displayName || 'KashGo Rider',
+          name: user.displayName || 'Safar-e-Kashmir Rider',
           phone: user.phoneNumber || '0300-6200000',
           city: 'Muzaffarabad',
         });
@@ -380,6 +409,211 @@ export const KashGoProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         ok: false,
         error: msg,
       };
+    }
+  };
+
+  const mapEmailAuthError = (error: unknown): string => {
+    const code = (error as { code?: string })?.code || '';
+    const raw = error instanceof Error ? error.message : '';
+    const combined = `${code} ${raw}`.toLowerCase();
+    if (combined.includes('auth/operation-not-allowed')) {
+      return 'Email/Password sign-in is not enabled yet. Enable it in Firebase Console → Authentication → Sign-in method → Email/Password.';
+    }
+    if (combined.includes('auth/email-already-in-use')) {
+      return 'This email is already registered. Please switch to Sign In or reset your password.';
+    }
+    if (combined.includes('auth/invalid-email')) {
+      return 'Please enter a valid email address.';
+    }
+    if (combined.includes('auth/weak-password')) {
+      return 'Password must be at least 6 characters long.';
+    }
+    if (
+      combined.includes('auth/invalid-credential') ||
+      combined.includes('auth/wrong-password') ||
+      combined.includes('auth/user-not-found')
+    ) {
+      return 'Incorrect email or password. Please check and try again.';
+    }
+    if (combined.includes('auth/too-many-requests')) {
+      return 'Too many attempts. Please wait a few minutes before trying again.';
+    }
+    if (combined.includes('auth/unauthorized-domain')) {
+      return `Domain "${window.location.hostname}" is not authorized in Firebase Authentication. Add it under Firebase Console → Authentication → Settings → Authorized domains.`;
+    }
+    return raw || 'Authentication failed. Please try again.';
+  };
+
+  const completeRoleEntryForUser = async (
+    user: User,
+    role: Role
+  ): Promise<{ ok: boolean; needsDriverSignup?: boolean; error?: string }> => {
+    if (role === 'admin') {
+      const isBootstrap = isAdminBootstrapEmail(user.email);
+      let isDelegatedAdmin = false;
+      if (!isBootstrap) {
+        try {
+          const snap = await getDoc(doc(db, 'admins', user.uid));
+          isDelegatedAdmin = snap.exists();
+        } catch {
+          isDelegatedAdmin = false;
+        }
+      }
+      if (!isBootstrap && !isDelegatedAdmin) {
+        return {
+          ok: false,
+          error: `Access restricted. Sign in with ${ADMIN_BOOTSTRAP_EMAIL} for Admin access.`,
+        };
+      }
+      setSession((s) => ({
+        ...s,
+        adminAuthEmail: user.email || ADMIN_BOOTSTRAP_EMAIL,
+        activeRole: 'admin',
+      }));
+      return { ok: true };
+    }
+
+    if (role === 'passenger') {
+      await ensurePassengerDoc({
+        uid: user.uid,
+        name: user.displayName || 'Safar-e-Kashmir Rider',
+        phone: user.phoneNumber || '0300-6200000',
+        city: 'Muzaffarabad',
+      });
+      setSession((s) => ({
+        ...s,
+        passengerAuthId: user.uid,
+        activeRole: 'passenger',
+      }));
+      return { ok: true };
+    }
+
+    let hasDriverProfile = false;
+    try {
+      const drvSnap = await getDoc(doc(db, 'drivers_public', user.uid));
+      hasDriverProfile = drvSnap.exists();
+    } catch {
+      hasDriverProfile = false;
+    }
+
+    setSession((s) => ({
+      ...s,
+      driverAuthId: user.uid,
+      activeRole: 'driver',
+    }));
+    return { ok: true, needsDriverSignup: !hasDriverProfile };
+  };
+
+  const signUpWithEmailForRole = async (
+    role: Role,
+    name: string,
+    email: string,
+    password: string
+  ): Promise<{ ok: boolean; needsEmailVerification?: boolean; error?: string }> => {
+    if (role === 'admin') {
+      return { ok: false, error: 'Admin signup is disabled.' };
+    }
+    try {
+      const trimmedName = name.trim();
+      const trimmedEmail = email.trim();
+      const cred = await createUserWithEmailAndPassword(auth, trimmedEmail, password);
+      if (trimmedName) {
+        await updateProfile(cred.user, { displayName: trimmedName });
+      }
+      await sendEmailVerification(cred.user, {
+        url: window.location.origin,
+      });
+      setFirebaseUser(cred.user);
+      setEmailVerifiedTick((n) => n + 1);
+      return { ok: true, needsEmailVerification: true };
+    } catch (error) {
+      return { ok: false, error: mapEmailAuthError(error) };
+    }
+  };
+
+  const signInWithEmailForRole = async (
+    role: Role,
+    email: string,
+    password: string
+  ): Promise<{
+    ok: boolean;
+    needsEmailVerification?: boolean;
+    needsDriverSignup?: boolean;
+    error?: string;
+  }> => {
+    try {
+      const cred = await signInWithEmailAndPassword(auth, email.trim(), password);
+      await cred.user.reload();
+      const refreshedUser = auth.currentUser || cred.user;
+      setFirebaseUser(refreshedUser);
+      setEmailVerifiedTick((n) => n + 1);
+      if (!refreshedUser.emailVerified) {
+        return { ok: true, needsEmailVerification: true };
+      }
+      return await completeRoleEntryForUser(refreshedUser, role);
+    } catch (error) {
+      return { ok: false, error: mapEmailAuthError(error) };
+    }
+  };
+
+  const resendVerificationEmail = async (): Promise<{ ok: boolean; error?: string }> => {
+    if (!auth.currentUser) {
+      return { ok: false, error: 'No active account found. Please sign in again.' };
+    }
+    try {
+      await sendEmailVerification(auth.currentUser, {
+        url: window.location.origin,
+      });
+      return { ok: true };
+    } catch (error) {
+      return { ok: false, error: mapEmailAuthError(error) };
+    }
+  };
+
+  const refreshEmailVerification = async (
+    role: Role
+  ): Promise<{ ok: boolean; verified?: boolean; needsDriverSignup?: boolean; error?: string }> => {
+    if (!auth.currentUser) {
+      return { ok: false, error: 'No active account found. Please sign in again.' };
+    }
+    try {
+      await auth.currentUser.reload();
+      await auth.currentUser.getIdToken(true);
+      const user = auth.currentUser;
+      setFirebaseUser(user);
+      setEmailVerifiedTick((n) => n + 1);
+      if (!user.emailVerified) {
+        return {
+          ok: true,
+          verified: false,
+          error: 'Email is not verified yet. Open the verification link sent to your Inbox or Spam folder.',
+        };
+      }
+      setSession((prev) => ({
+        ...prev,
+        passengerAuthId: user.uid,
+        driverAuthId: user.uid,
+      }));
+      const entry = await completeRoleEntryForUser(user, role);
+      if (!entry.ok) return { ok: false, error: entry.error };
+      return { ok: true, verified: true, needsDriverSignup: entry.needsDriverSignup };
+    } catch (error) {
+      return { ok: false, error: mapEmailAuthError(error) };
+    }
+  };
+
+  const sendPasswordReset = async (email: string): Promise<{ ok: boolean; error?: string }> => {
+    const trimmed = email.trim();
+    if (!trimmed) {
+      return { ok: false, error: 'Enter your email address first to reset your password.' };
+    }
+    try {
+      await sendPasswordResetEmail(auth, trimmed, {
+        url: window.location.origin,
+      });
+      return { ok: true };
+    } catch (error) {
+      return { ok: false, error: mapEmailAuthError(error) };
     }
   };
 
@@ -437,13 +671,18 @@ export const KashGoProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       cloudSyncError,
       clearCloudSyncError,
       signInWithGoogleForRole,
+      signUpWithEmailForRole,
+      signInWithEmailForRole,
+      resendVerificationEmail,
+      refreshEmailVerification,
+      sendPasswordReset,
       signOutCloud,
       toggleDarkMode,
       toggleLanguage,
       setLanguage,
       switchRole,
     }),
-    [state, session, firebaseUser, authReady, isCloudConnected, cloudSyncError]
+    [state, session, firebaseUser, authReady, isCloudConnected, emailVerifiedTick, cloudSyncError]
   );
 
   return <KashGoContext.Provider value={value}>{children}</KashGoContext.Provider>;

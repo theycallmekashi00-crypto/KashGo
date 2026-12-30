@@ -22,10 +22,10 @@ export default defineConfig(() => {
         ],
         manifest: {
           id: '/',
-          name: 'KashGo — Azad Kashmir Rides',
-          short_name: 'KashGo',
+          name: 'Safar-e-Kashmir — Azad Kashmir Rides',
+          short_name: 'SafarKashmir',
           description:
-            'Fare-negotiation ride-hailing, city-to-city, and courier app across Azad Kashmir.',
+            'Ride with trust, travel with peace. Fare-negotiation rides, city-to-city, and courier across Azad Kashmir.',
           lang: 'en',
           dir: 'ltr',
           theme_color: '#16A34A',
@@ -83,7 +83,7 @@ export default defineConfig(() => {
               sizes: '1280x720',
               type: 'image/png',
               form_factor: 'wide',
-              label: 'KashGo ride-hailing, intercity & courier platform',
+              label: 'Safar-e-Kashmir ride-hailing, intercity & courier platform',
             },
           ],
           shortcuts: [

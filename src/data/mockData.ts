@@ -260,10 +260,27 @@ export const KASHMIR_PLACES: Place[] = [
   { id: 'pl-186', name: 'Sudhanoti General Store Palandri', nameUr: 'سدھنوتی جنرل اسٹور پلندری', town: 'Palandri', city: 'Rawalakot', area: 'Main Bazaar', category: 'store', x: 44, y: 54 },
   { id: 'pl-187', name: 'THQ Hospital & Medical Store Abbaspur', nameUr: 'ٹی ایچ کیو ہسپتال عباس پور', town: 'Abbaspur', city: 'Rawalakot', area: 'Abbaspur', category: 'hospital', x: 58, y: 44 },
   { id: 'pl-188', name: 'Govt Degree College Abbaspur', nameUr: 'گورنمنٹ کالج عباس پور', town: 'Abbaspur', city: 'Rawalakot', area: 'College Road', category: 'school', x: 44, y: 40 },
+
+  // Major Pakistan Intercity Hubs (Gateway AJK city preserves cloud schema compatibility)
+  { id: 'pk-isb-1', name: 'Islamabad — Faizabad Bus Terminal', nameUr: 'اسلام آباد — فیض آباد اڈا', town: 'Islamabad', city: 'Rawalakot', area: 'Faizabad', category: 'stop', x: 8, y: 68, lat: 33.6639, lng: 73.0842 },
+  { id: 'pk-isb-2', name: 'Islamabad — Blue Area / Zero Point', nameUr: 'اسلام آباد — بلیو ایریا / زیرو پوائنٹ', town: 'Islamabad', city: 'Rawalakot', area: 'Blue Area', category: 'stop', x: 8, y: 66, lat: 33.7077, lng: 73.0501 },
+  { id: 'pk-isb-3', name: 'Islamabad International Airport (ISB)', nameUr: 'اسلام آباد انٹرنیشنل ایئرپورٹ', town: 'Islamabad', city: 'Rawalakot', area: 'Airport Road', category: 'stop', x: 5, y: 72, lat: 33.549, lng: 72.8286 },
+  { id: 'pk-isb-4', name: 'Islamabad — PIMS Hospital (G-8)', nameUr: 'اسلام آباد — پمز ہسپتال (جی-8)', town: 'Islamabad', city: 'Rawalakot', area: 'G-8 Markaz', category: 'hospital', x: 7, y: 67, lat: 33.7024, lng: 73.0528 },
+  { id: 'pk-rwp-1', name: 'Rawalpindi — Saddar Metro Station', nameUr: 'راولپنڈی — صدر میٹرو اسٹیشن', town: 'Rawalpindi', city: 'Rawalakot', area: 'Saddar', category: 'stop', x: 9, y: 75, lat: 33.5973, lng: 73.0518 },
+  { id: 'pk-rwp-2', name: 'Rawalpindi — Pir Wadhai General Bus Stand', nameUr: 'راولپنڈی — پیر ودھائی بس اسٹینڈ', town: 'Rawalpindi', city: 'Muzaffarabad', area: 'Pir Wadhai', category: 'stop', x: 8, y: 73, lat: 33.6274, lng: 73.0338 },
+  { id: 'pk-mur-1', name: 'Murree — Mall Road / GPO Chowk', nameUr: 'مری — مال روڈ / جی پی او چوک', town: 'Murree', city: 'Muzaffarabad', area: 'Mall Road', category: 'stop', x: 16, y: 57, lat: 33.907, lng: 73.3943 },
+  { id: 'pk-abt-1', name: 'Abbottabad — Supply Bazaar / Mansehra Rd', nameUr: 'ایبٹ آباد — سپلائی بازار / مانسہرہ روڈ', town: 'Abbottabad', city: 'Muzaffarabad', area: 'Supply', category: 'stop', x: 10, y: 42, lat: 34.1688, lng: 73.2215 },
+  { id: 'pk-lhr-1', name: 'Lahore — Thokar Niaz Baig Terminal', nameUr: 'لاہور — ٹھوکر نیاز بیگ', town: 'Lahore', city: 'Mirpur', area: 'Thokar', category: 'stop', x: 68, y: 99, lat: 31.4712, lng: 74.2421 },
+  { id: 'pk-lhr-2', name: 'Lahore — Allama Iqbal Airport (LHE)', nameUr: 'لاہور — علامہ اقبال ایئرپورٹ', town: 'Lahore', city: 'Mirpur', area: 'Airport', category: 'stop', x: 70, y: 98, lat: 31.5216, lng: 74.4036 },
+  { id: 'pk-jhl-1', name: 'Jhelum — GT Road Bus Stand', nameUr: 'جہلم — جی ٹی روڈ بس اسٹینڈ', town: 'Jhelum', city: 'Mirpur', area: 'GT Road', category: 'stop', x: 38, y: 97, lat: 32.9425, lng: 73.7257 },
+  { id: 'pk-psh-1', name: 'Peshawar — Saddar / General Bus Stand', nameUr: 'پشاور — صدر / جنرل بس اسٹینڈ', town: 'Peshawar', city: 'Muzaffarabad', area: 'Saddar', category: 'stop', x: 2, y: 52, lat: 34.0151, lng: 71.5249 },
 ];
 
 export const INITIAL_PRICING_SETTINGS: PricingSettings = {
-  commissionPercent: 10,
+  commissionPercent: 5,
+  premiumCommissionPercent: 10,
+  premiumThresholdPkr: 1000,
+  onboardingZeroCommissionDays: 30,
   minWalletBalance: 0,
   minOfferPercentDelta: -30,
   maxOfferPercentDelta: 50,
@@ -618,7 +635,7 @@ export const INITIAL_ADMIN_USERS: AdminUser[] = [
   {
     id: 'adm-2',
     name: 'Sadia Abbasi',
-    email: 'support@kashgo.pk',
+    email: 'safarekashmir0@gmail.com',
     role: 'Support Agent',
     active: true,
     lastActive: new Date(Date.now() - 3600000 * 2).toISOString(),

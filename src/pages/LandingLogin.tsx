@@ -2,9 +2,15 @@ import React, { useEffect, useState } from 'react';
 import {
   ArrowLeft,
   Car,
+  Check,
+  CheckCircle2,
+  Copy,
   Globe,
+  Loader2,
   Lock,
+  Mail,
   Moon,
+  RefreshCw,
   Sun,
   User,
   UserPlus,
@@ -28,6 +34,11 @@ export const LandingLogin: React.FC<{
     firebaseUser,
     isCloudConnected,
     signInWithGoogleForRole,
+    signUpWithEmailForRole,
+    signInWithEmailForRole,
+    resendVerificationEmail,
+    refreshEmailVerification,
+    sendPasswordReset,
     signOutCloud,
     toggleDarkMode,
     toggleLanguage,
@@ -35,6 +46,35 @@ export const LandingLogin: React.FC<{
   const lang = session.language;
   const [googleLoading, setGoogleLoading] = useState(false);
   const [googleError, setGoogleError] = useState('');
+  const [copiedDomain, setCopiedDomain] = useState(false);
+
+  // Email/password auth state
+  const [authTab, setAuthTab] = useState<'signup' | 'signin'>('signup');
+  const [fullName, setFullName] = useState('');
+  const [authEmail, setAuthEmail] = useState('');
+  const [authPassword, setAuthPassword] = useState('');
+  const [emailLoading, setEmailLoading] = useState(false);
+  const [emailInfo, setEmailInfo] = useState('');
+  const [resendCooldown, setResendCooldown] = useState(0);
+  const [verifyingCheck, setVerifyingCheck] = useState(false);
+
+  const currentHostname = typeof window !== 'undefined' ? window.location.hostname : '';
+  const isUnauthorizedDomainError = googleError.toLowerCase().includes('not authorized');
+  const needsEmailVerificationGate = Boolean(firebaseUser && !firebaseUser.emailVerified);
+
+  useEffect(() => {
+    if (resendCooldown <= 0) return;
+    const timer = window.setTimeout(() => setResendCooldown((c) => c - 1), 1000);
+    return () => window.clearTimeout(timer);
+  }, [resendCooldown]);
+
+  const handleCopyDomain = () => {
+    if (!currentHostname) return;
+    void navigator.clipboard?.writeText(currentHostname).then(() => {
+      setCopiedDomain(true);
+      window.setTimeout(() => setCopiedDomain(false), 2000);
+    });
+  };
 
   const [selectedRole, setSelectedRole] = useState<Role | null>(
     openAdminPrompt ? 'admin' : null
@@ -57,10 +97,12 @@ export const LandingLogin: React.FC<{
     setSelectedRole(role);
     setAdminError('');
     setGoogleError('');
+    setEmailInfo('');
   };
 
   const handleGoogleLogin = async (role: Role) => {
     setGoogleError('');
+    setEmailInfo('');
     setGoogleLoading(true);
     const res = await signInWithGoogleForRole(role);
     setGoogleLoading(false);
@@ -73,11 +115,118 @@ export const LandingLogin: React.FC<{
     }
   };
 
+  const handleEmailAuthSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedRole || selectedRole === 'admin') return;
+    setGoogleError('');
+    setEmailInfo('');
+    setEmailLoading(true);
+
+    if (authTab === 'signup') {
+      const res = await signUpWithEmailForRole(selectedRole, fullName, authEmail, authPassword);
+      setEmailLoading(false);
+      if (!res.ok) {
+        setGoogleError(res.error || 'Account creation failed.');
+        return;
+      }
+      if (res.needsEmailVerification) {
+        setResendCooldown(60);
+        setEmailInfo(
+          lang === 'ur'
+            ? 'تصدیقی لنک آپ کی ای میل پر بھیج دیا گیا ہے۔ براہِ کرم Inbox یا Spam چیک کریں۔'
+            : 'Verification link sent to your email! Please open your Inbox or Spam folder and verify.'
+        );
+      }
+      return;
+    }
+
+    const res = await signInWithEmailForRole(selectedRole, authEmail, authPassword);
+    setEmailLoading(false);
+    if (!res.ok) {
+      setGoogleError(res.error || 'Sign-in failed.');
+      return;
+    }
+    if (res.needsEmailVerification) {
+      setEmailInfo(
+        lang === 'ur'
+          ? 'جاری رکھنے سے پہلے اپنی ای میل پر موجود تصدیقی لنک پر کلک کریں۔'
+          : 'Please click the verification link sent to your email before continuing.'
+      );
+      return;
+    }
+    if (selectedRole === 'driver' && res.needsDriverSignup) {
+      onStartDriverRegistration();
+    }
+  };
+
+  const handleResendVerification = async () => {
+    if (resendCooldown > 0) return;
+    setGoogleError('');
+    setEmailInfo('');
+    setEmailLoading(true);
+    const res = await resendVerificationEmail();
+    setEmailLoading(false);
+    if (!res.ok) {
+      setGoogleError(res.error || 'Could not resend verification email.');
+      return;
+    }
+    setResendCooldown(60);
+    setEmailInfo(
+      lang === 'ur'
+        ? 'نیا تصدیقی لنک بھیج دیا گیا ہے۔ Inbox یا Spam چیک کریں۔'
+        : 'A fresh verification link has been sent to your email.'
+    );
+  };
+
+  const handleCheckVerified = async () => {
+    const targetRole: Role = selectedRole && selectedRole !== 'admin' ? selectedRole : 'passenger';
+    setGoogleError('');
+    setEmailInfo('');
+    setVerifyingCheck(true);
+    const res = await refreshEmailVerification(targetRole);
+    setVerifyingCheck(false);
+    if (!res.ok) {
+      setGoogleError(res.error || 'Could not check verification status.');
+      return;
+    }
+    if (!res.verified) {
+      setGoogleError(
+        res.error ||
+          (lang === 'ur'
+            ? 'ای میل ابھی تصدیق نہیں ہوئی۔ لنک پر کلک کر کے دوبارہ کوشش کریں۔'
+            : 'Email is not verified yet. Open the verification link and try again.')
+      );
+      return;
+    }
+    if (targetRole === 'driver' && res.needsDriverSignup) {
+      onStartDriverRegistration();
+    }
+  };
+
+  const handleForgotPassword = async () => {
+    setGoogleError('');
+    setEmailInfo('');
+    setEmailLoading(true);
+    const res = await sendPasswordReset(authEmail);
+    setEmailLoading(false);
+    if (!res.ok) {
+      setGoogleError(res.error || 'Could not send password reset email.');
+      return;
+    }
+    setEmailInfo(
+      lang === 'ur'
+        ? 'پاس ورڈ ری سیٹ لنک آپ کی ای میل پر بھیج دیا گیا ہے۔'
+        : 'Password reset link sent to your email address.'
+    );
+  };
+
   const handleAdminSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     const enteredUser = adminEmail.trim().toLowerCase();
     if (
-      (enteredUser === 'kashikhan01' || enteredUser === 'theycallmekashi00@gmail.com') &&
+      (enteredUser === 'kashikhan01' ||
+        enteredUser === 'safarekashmir0@gmail.com' ||
+        enteredUser === 'theycallmekashi00@gmail.com') &&
       adminPassword === '0078699k'
     ) {
       setAdminError('');
@@ -108,7 +257,7 @@ export const LandingLogin: React.FC<{
               }
             }}
             className="cursor-pointer shrink-0"
-            title="KashGo"
+            title="Safar-e-Kashmir"
           >
             <KashGoLogo size="sm" />
           </div>
@@ -156,7 +305,107 @@ export const LandingLogin: React.FC<{
       </header>
 
       <main className="flex-1 max-w-6xl w-full mx-auto px-4 sm:px-6 py-6 sm:py-12">
-        {!selectedRole ? (
+        {needsEmailVerificationGate && selectedRole !== 'admin' ? (
+          /* Dedicated Email Verification Waiting Screen */
+          <div className="max-w-md mx-auto">
+            <div className="p-6 sm:p-8 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm space-y-5 text-center">
+              <div className="flex justify-center">
+                <KashGoLogo size="md" />
+              </div>
+              <div className="w-14 h-14 mx-auto rounded-2xl bg-green-50 dark:bg-green-950/60 text-[#16A34A] flex items-center justify-center">
+                <Mail className="w-7 h-7" />
+              </div>
+              <div className="space-y-2">
+                <h2 className="text-xl font-extrabold text-slate-900 dark:text-white">
+                  {lang === 'ur' ? 'اپنی ای میل کی تصدیق کریں' : 'Verify Your Email'}
+                </h2>
+                <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
+                  {lang === 'ur'
+                    ? 'ہم نے آپ کی ای میل پر ایک تصدیقی لنک بھیجا ہے:'
+                    : 'We sent a verification link to:'}
+                </p>
+                <p className="text-sm font-bold text-[#16A34A] break-all">
+                  {firebaseUser?.email}
+                </p>
+                <p className="text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                  {lang === 'ur'
+                    ? 'آفیشل ای میل / سپورٹ: safarekashmir0@gmail.com'
+                    : 'Official Sender / Support: safarekashmir0@gmail.com'}
+                </p>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  {lang === 'ur'
+                    ? 'Inbox یا Spam فولڈر کھول کر لنک پر کلک کریں، پھر نیچے بٹن دبائیں۔'
+                    : 'Open your Inbox or Spam folder, tap the verification link, then click Continue below.'}
+                </p>
+              </div>
+
+              {emailInfo && (
+                <div className="p-3 rounded-xl bg-green-50 dark:bg-green-950/40 border border-green-200 dark:border-green-800 text-xs text-green-800 dark:text-green-200 font-medium flex items-start gap-2 text-start">
+                  <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5 text-[#16A34A]" />
+                  <span>{emailInfo}</span>
+                </div>
+              )}
+
+              {googleError && (
+                <div className="p-3 rounded-xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800 text-xs text-red-700 dark:text-red-300 font-medium text-start">
+                  {googleError}
+                </div>
+              )}
+
+              <div className="space-y-2.5 pt-1">
+                <button
+                  type="button"
+                  disabled={verifyingCheck}
+                  onClick={handleCheckVerified}
+                  className="w-full min-h-[46px] rounded-xl bg-[#16A34A] hover:bg-green-700 text-white font-bold text-sm inline-flex items-center justify-center gap-2 transition-colors cursor-pointer disabled:opacity-60"
+                >
+                  {verifyingCheck ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <CheckCircle2 className="w-4 h-4" />
+                  )}
+                  <span>
+                    {verifyingCheck
+                      ? lang === 'ur'
+                        ? 'چیک ہو رہا ہے...'
+                        : 'Checking...'
+                      : lang === 'ur'
+                      ? 'میں نے تصدیق کر لی — آگے بڑھیں'
+                      : "I've Verified — Continue"}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={emailLoading || resendCooldown > 0}
+                  onClick={handleResendVerification}
+                  className="w-full min-h-[42px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-100 font-semibold text-xs inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${emailLoading ? 'animate-spin' : ''}`} />
+                  <span>
+                    {resendCooldown > 0
+                      ? lang === 'ur'
+                        ? `دوبارہ بھیجیں (${resendCooldown}s)`
+                        : `Resend Link (${resendCooldown}s)`
+                      : lang === 'ur'
+                      ? 'تصدیقی لنک دوبارہ بھیجیں'
+                      : 'Resend Verification Link'}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={signOutCloud}
+                  className="w-full py-2 text-xs text-slate-500 hover:text-red-600 cursor-pointer"
+                >
+                  {lang === 'ur'
+                    ? 'دوسری ای میل استعمال کریں / لاگ آؤٹ'
+                    : 'Use another email / Sign out'}
+                </button>
+              </div>
+            </div>
+          </div>
+        ) : !selectedRole ? (
           <div className="space-y-8 sm:space-y-10">
             {/* Hero Split Section */}
             <div className="grid lg:grid-cols-12 gap-6 sm:gap-8 items-stretch">
@@ -169,39 +418,30 @@ export const LandingLogin: React.FC<{
                 </h1>
                 <p className="text-sm sm:text-base text-slate-600 dark:text-slate-400 max-w-xl leading-relaxed">
                   {lang === 'ur'
-                    ? 'مسافر خود کرایہ تجویز کریں، ڈرائیورز پیشکش قبول کریں یا نیا کرایہ دیں۔ آزاد کشمیر کی پہلی فیئر-نیگوشی ایشن رائیڈ ایپ۔'
-                    : 'Propose your own fare in PKR, receive live counter-offers from verified local drivers, and track trips in real time across Azad Kashmir.'}
+                    ? 'سفرِ کشمیر — مسافر خود کرایہ تجویز کریں، ڈرائیورز پیشکش قبول کریں یا نیا کرایہ دیں۔ آزاد کشمیر کی پہلی فیئر-نیگوشی ایشن رائیڈ ایپ۔'
+                    : 'Safar-e-Kashmir lets you propose your own fare in PKR, receive live counter-offers from verified local drivers, and track trips in real time across Azad Kashmir.'}
                 </p>
 
                 <div className="pt-1 flex flex-wrap items-center gap-2.5 sm:gap-3">
                   <button
                     type="button"
                     disabled={googleLoading}
-                    onClick={() => handleGoogleLogin('passenger')}
+                    onClick={() => handleOpenRole('passenger')}
                     className="min-h-[46px] px-5 sm:px-6 py-2.5 rounded-xl bg-[#16A34A] hover:bg-green-700 text-white font-semibold text-sm inline-flex items-center gap-2 shadow-sm transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                   >
                     <User className="w-4 h-4 shrink-0" />
-                    <span>
-                      {googleLoading
-                        ? 'Connecting...'
-                        : lang === 'ur'
-                        ? 'سواری بُک کریں'
-                        : 'Book a Ride'}
-                    </span>
+                    <span>{lang === 'ur' ? 'سواری بُک کریں' : 'Book a Ride'}</span>
                   </button>
                   <button
                     type="button"
                     disabled={googleLoading}
-                    onClick={() => handleGoogleLogin('driver')}
+                    onClick={() => handleOpenRole('driver')}
                     className="min-h-[46px] px-5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-100 font-semibold text-sm inline-flex items-center gap-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                   >
                     <Car className="w-4 h-4 text-[#16A34A] shrink-0" />
                     <span>{t('driver', lang)}</span>
                   </button>
                 </div>
-                {googleError && !selectedRole && (
-                  <p className="text-xs text-red-600 dark:text-red-400 font-medium">{googleError}</p>
-                )}
               </div>
 
               <div className="lg:col-span-6">
@@ -251,7 +491,7 @@ export const LandingLogin: React.FC<{
                     </div>
                   </div>
                   <span className="text-xs font-semibold text-[#16A34A]">
-                    Sign in with Google →
+                    {lang === 'ur' ? 'ای میل یا گوگل سے لاگ ان کریں →' : 'Email / Google Sign In →'}
                   </span>
                 </button>
 
@@ -275,7 +515,7 @@ export const LandingLogin: React.FC<{
                     </div>
                   </div>
                   <span className="text-xs font-semibold text-[#16A34A]">
-                    Google Login / Registration →
+                    {lang === 'ur' ? 'ای میل / گوگل لاگ ان و رجسٹریشن →' : 'Email / Google Login & Signup →'}
                   </span>
                 </button>
               </div>
@@ -296,10 +536,10 @@ export const LandingLogin: React.FC<{
               <span>{t('back', lang)}</span>
             </button>
 
-            <div className="p-6 sm:p-8 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-6">
-              <div className="flex items-center justify-between">
+            <div className="p-6 sm:p-8 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-5">
+              <div className="flex items-center justify-between gap-2">
                 <KashGoLogo size="sm" />
-                <span className="text-xs font-semibold text-[#16A34A]">
+                <span className="text-xs font-semibold text-[#16A34A] shrink-0">
                   {selectedRole === 'passenger'
                     ? t('passenger', lang)
                     : selectedRole === 'driver'
@@ -384,59 +624,235 @@ export const LandingLogin: React.FC<{
                   )}
                 </div>
               ) : (
-                <div className="space-y-5">
+                <div className="space-y-4">
                   <div>
                     <h2 className="text-xl font-bold text-slate-900 dark:text-white">
-                      {selectedRole === 'passenger' ? t('passenger', lang) : t('driver', lang)}{' '}
-                      {t('signIn', lang)}
+                      {authTab === 'signup'
+                        ? lang === 'ur'
+                          ? `${selectedRole === 'passenger' ? 'مسافر' : 'ڈرائیور'} اکاؤنٹ بنائیں`
+                          : `Create ${selectedRole === 'passenger' ? 'Passenger' : 'Driver'} Account`
+                        : `${selectedRole === 'passenger' ? t('passenger', lang) : t('driver', lang)} ${t('signIn', lang)}`}
                     </h2>
                     <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-                      Sign in with your Google account for real-time live rides and multi-phone sync across Azad Kashmir.
+                      {lang === 'ur'
+                        ? 'ای میل سے اکاؤنٹ بنانے پر تصدیقی لنک آپ کی ای میل پر بھیجا جائے گا۔'
+                        : 'Create an account with your email to receive a verification link, or continue with Google.'}
                     </p>
                   </div>
 
-                  <div className="space-y-2.5">
-                    <button
-                      type="button"
-                      disabled={googleLoading}
-                      onClick={() => handleGoogleLogin(selectedRole)}
-                      className="w-full min-h-[48px] rounded-xl bg-[#16A34A] hover:bg-green-700 text-white font-semibold text-sm inline-flex items-center justify-center gap-2 transition-colors cursor-pointer"
-                    >
-                      <span>
-                        {googleLoading
-                          ? 'Signing in...'
-                          : isCloudConnected && firebaseUser
-                          ? selectedRole === 'passenger'
+                  {isCloudConnected && firebaseUser ? (
+                    <div className="space-y-2.5">
+                      <button
+                        type="button"
+                        disabled={googleLoading}
+                        onClick={() => handleGoogleLogin(selectedRole)}
+                        className="w-full min-h-[48px] rounded-xl bg-[#16A34A] hover:bg-green-700 text-white font-semibold text-sm inline-flex items-center justify-center gap-2 transition-colors cursor-pointer"
+                      >
+                        <span>
+                          {googleLoading
+                            ? 'Opening...'
+                            : selectedRole === 'passenger'
                             ? lang === 'ur'
                               ? 'مسافر ایپ کھولیں'
                               : 'Open Passenger App'
                             : lang === 'ur'
                             ? 'ڈرائیور ایپ کھولیں'
-                            : 'Open Driver App'
-                          : 'Continue with Google (Live Sync)'}
-                      </span>
-                    </button>
-                    {isCloudConnected && (
+                            : 'Open Driver App'}
+                        </span>
+                      </button>
                       <button
                         type="button"
                         onClick={signOutCloud}
                         className="w-full py-1.5 text-xs text-slate-500 hover:text-red-600 cursor-pointer"
                       >
-                        Switch / Sign out Google account
+                        Signed in as {firebaseUser.email} · Sign out
                       </button>
-                    )}
-                    {googleError && (
-                      <p className="text-xs text-red-600 dark:text-red-400 font-medium">{googleError}</p>
-                    )}
-                  </div>
+                    </div>
+                  ) : (
+                    <>
+                      {/* Sign Up / Sign In Switcher */}
+                      <div className="grid grid-cols-2 p-1 rounded-xl bg-slate-100 dark:bg-slate-800">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setAuthTab('signup');
+                            setGoogleError('');
+                            setEmailInfo('');
+                          }}
+                          className={`h-9 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
+                            authTab === 'signup'
+                              ? 'bg-white dark:bg-slate-900 text-[#16A34A] shadow-xs'
+                              : 'text-slate-600 dark:text-slate-300'
+                          }`}
+                        >
+                          {lang === 'ur' ? 'نیا اکاؤنٹ بنائیں' : 'Create Account'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setAuthTab('signin');
+                            setGoogleError('');
+                            setEmailInfo('');
+                          }}
+                          className={`h-9 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
+                            authTab === 'signin'
+                              ? 'bg-white dark:bg-slate-900 text-[#16A34A] shadow-xs'
+                              : 'text-slate-600 dark:text-slate-300'
+                          }`}
+                        >
+                          {lang === 'ur' ? 'سائن ان' : 'Sign In'}
+                        </button>
+                      </div>
 
-                  {selectedRole === 'driver' && (
-                    <div className="pt-4 border-t border-slate-200 dark:border-slate-800">
+                      <form onSubmit={handleEmailAuthSubmit} className="space-y-3">
+                        {authTab === 'signup' && (
+                          <div className="space-y-1">
+                            <label className="text-xs font-medium text-slate-700 dark:text-slate-300">
+                              {lang === 'ur' ? 'پورا نام' : 'Full Name'}
+                            </label>
+                            <input
+                              type="text"
+                              autoComplete="name"
+                              value={fullName}
+                              onChange={(e) => setFullName(e.target.value)}
+                              placeholder={lang === 'ur' ? 'اپنا نام لکھیں' : 'Enter your full name'}
+                              className="w-full h-11 px-3.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm focus:outline-none focus:ring-2 focus:ring-[#16A34A]"
+                              required
+                            />
+                          </div>
+                        )}
+
+                        <div className="space-y-1">
+                          <label className="text-xs font-medium text-slate-700 dark:text-slate-300">
+                            {t('email', lang)}
+                          </label>
+                          <input
+                            type="email"
+                            autoComplete="email"
+                            value={authEmail}
+                            onChange={(e) => setAuthEmail(e.target.value)}
+                            placeholder="name@example.com"
+                            className="w-full h-11 px-3.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm focus:outline-none focus:ring-2 focus:ring-[#16A34A]"
+                            required
+                          />
+                        </div>
+
+                        <div className="space-y-1">
+                          <div className="flex items-center justify-between">
+                            <label className="text-xs font-medium text-slate-700 dark:text-slate-300">
+                              {t('password', lang)}
+                            </label>
+                            {authTab === 'signin' && (
+                              <button
+                                type="button"
+                                onClick={handleForgotPassword}
+                                className="text-[11px] font-semibold text-[#16A34A] hover:underline cursor-pointer"
+                              >
+                                {lang === 'ur' ? 'پاس ورڈ بھول گئے؟' : 'Forgot password?'}
+                              </button>
+                            )}
+                          </div>
+                          <input
+                            type="password"
+                            autoComplete={authTab === 'signup' ? 'new-password' : 'current-password'}
+                            value={authPassword}
+                            onChange={(e) => setAuthPassword(e.target.value)}
+                            placeholder={
+                              authTab === 'signup'
+                                ? 'Minimum 6 characters'
+                                : 'Enter your password'
+                            }
+                            minLength={6}
+                            className="w-full h-11 px-3.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm focus:outline-none focus:ring-2 focus:ring-[#16A34A]"
+                            required
+                          />
+                        </div>
+
+                        <button
+                          type="submit"
+                          disabled={emailLoading}
+                          className="w-full min-h-[46px] rounded-xl bg-[#16A34A] hover:bg-green-700 text-white font-semibold text-sm inline-flex items-center justify-center gap-2 transition-colors cursor-pointer disabled:opacity-60"
+                        >
+                          {emailLoading ? (
+                            <Loader2 className="w-4 h-4 animate-spin" />
+                          ) : (
+                            <Mail className="w-4 h-4" />
+                          )}
+                          <span>
+                            {emailLoading
+                              ? lang === 'ur'
+                                ? 'انتظار کریں...'
+                                : 'Please wait...'
+                              : authTab === 'signup'
+                              ? lang === 'ur'
+                                ? 'اکاؤنٹ بنائیں اور تصدیقی لنک بھیجیں'
+                                : 'Create Account & Send Link'
+                              : t('signIn', lang)}
+                          </span>
+                        </button>
+                      </form>
+
+                      <div className="relative flex py-0.5 items-center">
+                        <div className="flex-grow border-t border-slate-200 dark:border-slate-800" />
+                        <span className="shrink mx-3 text-[11px] text-slate-400">
+                          {lang === 'ur' ? 'یا' : 'or'}
+                        </span>
+                        <div className="flex-grow border-t border-slate-200 dark:border-slate-800" />
+                      </div>
+
                       <button
                         type="button"
                         disabled={googleLoading}
-                        onClick={() => handleGoogleLogin('driver')}
-                        className="w-full min-h-[44px] rounded-xl border border-dashed border-[#16A34A] text-[#16A34A] hover:bg-green-50 dark:hover:bg-green-950/30 text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors cursor-pointer"
+                        onClick={() => handleGoogleLogin(selectedRole)}
+                        className="w-full min-h-[44px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 hover:border-[#16A34A] text-slate-800 dark:text-slate-100 font-semibold text-sm inline-flex items-center justify-center gap-2 transition-colors cursor-pointer disabled:opacity-60"
+                      >
+                        <span>
+                          {googleLoading
+                            ? 'Connecting Google...'
+                            : lang === 'ur'
+                            ? 'گوگل کے ساتھ جاری رکھیں'
+                            : 'Continue with Google'}
+                        </span>
+                      </button>
+                    </>
+                  )}
+
+                  {emailInfo && (
+                    <div className="p-3 rounded-xl bg-green-50 dark:bg-green-950/40 border border-green-200 dark:border-green-800 text-xs text-green-800 dark:text-green-200 font-medium">
+                      {emailInfo}
+                    </div>
+                  )}
+
+                  {googleError && (
+                    <div className="p-3 rounded-xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800 space-y-2">
+                      <p className="text-xs text-red-700 dark:text-red-300 font-medium">{googleError}</p>
+                      {isUnauthorizedDomainError && currentHostname && (
+                        <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-red-200/70 dark:border-red-800/70 text-[11px] text-red-700 dark:text-red-300">
+                          <span>
+                            Add <strong className="font-mono-nums">{currentHostname}</strong> in Firebase Console → Authentication → Settings → Authorized domains.
+                          </span>
+                          <button
+                            type="button"
+                            onClick={handleCopyDomain}
+                            className="px-2.5 py-1 rounded-lg bg-white dark:bg-slate-900 border border-red-300 dark:border-red-700 font-semibold inline-flex items-center gap-1 cursor-pointer shrink-0"
+                          >
+                            {copiedDomain ? <Check className="w-3 h-3 text-[#16A34A]" /> : <Copy className="w-3 h-3" />}
+                            <span>{copiedDomain ? 'Copied' : 'Copy Domain'}</span>
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {selectedRole === 'driver' && !isCloudConnected && (
+                    <div className="pt-3 border-t border-slate-200 dark:border-slate-800">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setAuthTab('signup');
+                          setGoogleError('');
+                        }}
+                        className="w-full min-h-[42px] rounded-xl border border-dashed border-[#16A34A] text-[#16A34A] hover:bg-green-50 dark:hover:bg-green-950/30 text-xs font-semibold inline-flex items-center justify-center gap-2 transition-colors cursor-pointer"
                       >
                         <UserPlus className="w-4 h-4 shrink-0" />
                         <span>{t('registerAsDriver', lang)}</span>
@@ -453,7 +869,7 @@ export const LandingLogin: React.FC<{
       {/* Quiet minimal footer without public Admin CTA */}
       <footer className="border-t border-slate-200 dark:border-slate-800 py-4 px-4 sm:px-6">
         <div className="max-w-6xl mx-auto flex items-center justify-between text-xs text-slate-400">
-          <span>© {new Date().getFullYear()} KashGo · Azad Kashmir</span>
+          <span>© {new Date().getFullYear()} Safar-e-Kashmir · Azad Kashmir</span>
           <a
             href="#admin"
             onClick={(e) => {

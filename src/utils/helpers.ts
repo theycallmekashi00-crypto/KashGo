@@ -70,6 +70,15 @@ export const AJK_ROAD_NODES: Record<string, RoadNodeMeta> = {
   'Tanda Bazar': { lat: 33.795, lng: 73.941, mapX: 68, mapY: 65 },
   Taroti: { lat: 33.801, lng: 73.953, mapX: 69, mapY: 64 },
   Chaffar: { lat: 33.808, lng: 73.966, mapX: 70, mapY: 64 },
+  // Major Pakistan Intercity Hubs
+  Islamabad: { lat: 33.6844, lng: 73.0479, mapX: 8, mapY: 68 },
+  Rawalpindi: { lat: 33.5651, lng: 73.0169, mapX: 9, mapY: 75 },
+  Murree: { lat: 33.907, lng: 73.3943, mapX: 16, mapY: 57 },
+  Abbottabad: { lat: 34.1688, lng: 73.2215, mapX: 10, mapY: 42 },
+  Jhelum: { lat: 32.9425, lng: 73.7257, mapX: 38, mapY: 97 },
+  'Wah Cantt': { lat: 33.7715, lng: 72.7511, mapX: 4, mapY: 64 },
+  Lahore: { lat: 31.5204, lng: 74.3587, mapX: 68, mapY: 99 },
+  Peshawar: { lat: 34.0151, lng: 71.5249, mapX: 2, mapY: 52 },
 };
 
 // Real-world Azad Kashmir road segment distances (in km)
@@ -140,6 +149,21 @@ const AJK_HIGHWAY_EDGES: Array<[string, string, number]> = [
   ['Bhimber', 'Samahni', 28],
   ['Samahni', 'Baghsar', 14],
   ['Bhimber', 'Baghsar', 42],
+  // Pakistan Intercity Corridors (AJK <-> Islamabad / Rawalpindi / Lahore / KPK)
+  ['Kohala Bridge', 'Murree', 34],
+  ['Murree', 'Islamabad', 62],
+  ['Azad Pattan', 'Islamabad', 78],
+  ['Azad Pattan', 'Rawalpindi', 82],
+  ['Hajira', 'Azad Pattan', 56],
+  ['Muzaffarabad', 'Abbottabad', 74],
+  ['Abbottabad', 'Islamabad', 120],
+  ['Mirpur', 'Jhelum', 46],
+  ['Jhelum', 'Rawalpindi', 112],
+  ['Jhelum', 'Lahore', 168],
+  ['Islamabad', 'Rawalpindi', 18],
+  ['Islamabad', 'Wah Cantt', 38],
+  ['Wah Cantt', 'Peshawar', 142],
+  ['Islamabad', 'Lahore', 375],
 ];
 
 const ADJ_LIST: Record<string, Array<{ to: string; km: number }>> = {};
@@ -154,6 +178,14 @@ export function resolveRoadNode(place: Pick<Place, 'name' | 'town' | 'city' | 'a
   const n = place.name.toLowerCase();
   const a = place.area.toLowerCase();
 
+  if (n.includes('islamabad') || a.includes('islamabad') || n.includes('faizabad') || n.includes('blue area') || n.includes('zero point')) return 'Islamabad';
+  if (n.includes('rawalpindi') || a.includes('rawalpindi') || n.includes('pir wadhai') || n.includes('saddar rawalpindi')) return 'Rawalpindi';
+  if (n.includes('murree') || a.includes('murree')) return 'Murree';
+  if (n.includes('abbottabad') || a.includes('abbottabad')) return 'Abbottabad';
+  if (n.includes('jhelum') || a.includes('jhelum')) return 'Jhelum';
+  if (n.includes('wah cantt') || a.includes('wah cantt')) return 'Wah Cantt';
+  if (n.includes('lahore') || a.includes('lahore')) return 'Lahore';
+  if (n.includes('peshawar') || a.includes('peshawar')) return 'Peshawar';
   if (n.includes('kohala') || a.includes('kohala')) return 'Kohala Bridge';
   if (n.includes('chatter klass') || a.includes('chatter klass') || a.includes('chattar klass')) return 'Chatter Klass';
   if (n.includes('pir chinasi') || a.includes('pir chinasi')) return 'Pir Chinasi';

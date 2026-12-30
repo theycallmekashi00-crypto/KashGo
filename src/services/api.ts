@@ -48,6 +48,7 @@ import {
   syncTicketToCloud,
   syncUpdateDriverPositionToCloud,
   syncUpdatePassengerProfileToCloud,
+  syncVerifyDriverPhoneToCloud,
 } from './firebaseSync';
 
 type CloudErrorListener = (message: string) => void;
@@ -114,6 +115,52 @@ function makeLog(
   };
 }
 
+export function isDriverInOnboardingOffer(joinedAt?: string, offerDays = 30): boolean {
+  if (!joinedAt || offerDays <= 0) return false;
+  const joinedMs = Date.parse(joinedAt);
+  if (!Number.isFinite(joinedMs)) return false;
+  const ageDays = (Date.now() - joinedMs) / (1000 * 60 * 60 * 24);
+  return ageDays >= 0 && ageDays < offerDays;
+}
+
+export function computeTieredCommission(
+  finalFare: number,
+  pricing: PricingSettings,
+  driverJoinedAt?: string
+): { rate: number; amount: number; tierLabel: string; isOnboarding: boolean } {
+  const offerDays = pricing.onboardingZeroCommissionDays ?? 30;
+  const standardPct = pricing.commissionPercent ?? 5;
+  const premiumPct = pricing.premiumCommissionPercent ?? 10;
+  const threshold = pricing.premiumThresholdPkr ?? 1000;
+
+  if (isDriverInOnboardingOffer(driverJoinedAt, offerDays)) {
+    return {
+      rate: 0,
+      amount: 0,
+      tierLabel: `0% Onboarding (First ${offerDays} Days)`,
+      isOnboarding: true,
+    };
+  }
+  if (finalFare > threshold) {
+    return {
+      rate: premiumPct,
+      amount: Math.round((finalFare * premiumPct) / 100),
+      tierLabel: `${premiumPct}% Premium (> Rs. ${threshold.toLocaleString()})`,
+      isOnboarding: false,
+    };
+  }
+  return {
+    rate: standardPct,
+    amount: Math.round((finalFare * standardPct) / 100),
+    tierLabel: `${standardPct}% Standard (≤ Rs. ${threshold.toLocaleString()})`,
+    isOnboarding: false,
+  };
+}
+
+function generateRideOtp(): string {
+  return String(Math.floor(1000 + Math.random() * 9000));
+}
+
 export interface CreateRideInput {
   passenger: Passenger;
   pickup: Place;
@@ -125,6 +172,10 @@ export interface CreateRideInput {
   serviceType?: 'ride' | 'intercity' | 'courier';
   courierDetails?: Ride['courierDetails'];
   intercityDetails?: Ride['intercityDetails'];
+  scheduledAt?: string;
+  isRoundTrip?: boolean;
+  bookedForName?: string;
+  bookedForPhone?: string;
 }
 
 export function createRideRequest(
@@ -139,7 +190,32 @@ export function createRideRequest(
   const distanceKm = calculateDistanceKm(input.pickup, input.dropoff);
 
   setState((prev) => {
-    const suggestedFare = computeSuggestedFare(distanceKm, input.vehicleType, prev.pricing);
+    const suggestedBase = computeSuggestedFare(distanceKm, input.vehicleType, prev.pricing);
+    const isSharedIntercity =
+      input.serviceType === 'intercity' && input.intercityDetails?.rideShareMode === 'shared';
+    const suggestedFare = isSharedIntercity
+      ? Math.max(
+          150,
+          Math.round((suggestedBase * 0.34 * (input.intercityDetails?.seats || 1)) / 10) * 10
+        )
+      : suggestedBase;
+    const minAllowedFare = isSharedIntercity
+      ? Math.max(
+          150,
+          Math.round((suggestedFare * (1 + prev.pricing.minOfferPercentDelta / 100)) / 10) * 10
+        )
+      : Math.max(
+          prev.pricing.vehicles[input.vehicleType].minimumFare,
+          Math.round((suggestedFare * (1 + prev.pricing.minOfferPercentDelta / 100)) / 10) * 10
+        );
+    const maxAllowedFare = Math.round(
+      (suggestedFare * (1 + prev.pricing.maxOfferPercentDelta / 100)) / 10
+    ) * 10;
+    const safeOfferedFare = Math.min(
+      maxAllowedFare,
+      Math.max(minAllowedFare, Math.round(Number(input.offeredFare) || 0))
+    );
+
     let discountAmount = 0;
     let appliedPromo: string | undefined;
     if (input.promoCode) {
@@ -149,7 +225,7 @@ export function createRideRequest(
       if (promo) {
         discountAmount = Math.min(
           promo.maxDiscountPkr,
-          Math.round((input.offeredFare * promo.discountPercent) / 100)
+          Math.round((safeOfferedFare * promo.discountPercent) / 100)
         );
         appliedPromo = promo.code;
       }
@@ -170,24 +246,28 @@ export function createRideRequest(
       dropoff: input.dropoff,
       distanceKm,
       suggestedFare,
-      offeredFare: input.offeredFare,
-      finalFare: Math.max(50, input.offeredFare - discountAmount),
+      offeredFare: safeOfferedFare,
+      finalFare: Math.max(50, safeOfferedFare - discountAmount),
       commissionAmount: 0,
       driverPayout: 0,
       payoutSettled: false,
       paymentMethod: input.paymentMethod,
       promoCode: appliedPromo,
       discountAmount,
+      scheduledAt: input.scheduledAt || undefined,
+      isRoundTrip: Boolean(input.isRoundTrip),
+      bookedForName: input.bookedForName?.trim() || undefined,
+      bookedForPhone: input.bookedForPhone?.trim() || undefined,
       status: 'searching',
       offers: [],
       chatMessages: [],
       timeline: [
         {
           label: isCourier
-            ? `Courier parcel requested (${input.courierDetails?.parcelType || 'Parcel'} · ${input.courierDetails?.packageSize || 'Small'}) · Offer Rs. ${input.offeredFare}`
+            ? `Courier parcel requested (${input.courierDetails?.parcelType || 'Parcel'} · ${input.courierDetails?.packageSize || 'Small'}) · Offer Rs. ${safeOfferedFare}`
             : isIntercity
-            ? `City-to-City requested (${input.intercityDetails?.rideShareMode === 'shared' ? `${input.intercityDetails.seats} seat(s)` : 'Private'}) · ${distanceKm} km · Offer Rs. ${input.offeredFare}`
-            : `Ride requested (${input.vehicleType.toUpperCase()}) · Offer Rs. ${input.offeredFare}`,
+            ? `City-to-City requested (${input.intercityDetails?.rideShareMode === 'shared' ? `${input.intercityDetails.seats} seat(s)` : 'Private'}) · ${distanceKm} km · Offer Rs. ${safeOfferedFare}`
+            : `Ride requested (${input.vehicleType.toUpperCase()}) · Offer Rs. ${safeOfferedFare}`,
           timestamp: now,
           actor: input.passenger.name,
         },
@@ -237,6 +317,12 @@ export function submitOffer(
     const ride = prev.rides.find((r) => r.id === rideId);
     if (!ride || ride.status !== 'searching') return prev;
 
+    const minVehicleFare =
+      ride.serviceType === 'intercity' && ride.intercityDetails?.rideShareMode === 'shared'
+        ? 150
+        : prev.pricing.vehicles[ride.vehicleType].minimumFare;
+    const safeOfferFare = Math.max(minVehicleFare, Math.round(Number(offeredFare) || 0));
+
     // Replace existing offer by same driver if present
     const filteredOffers = ride.offers.filter((o) => o.driverId !== driver.id);
     const offer: RideOffer = {
@@ -251,7 +337,7 @@ export function submitOffer(
       vehicleModel: driver.vehicleModel,
       plateNumber: driver.plateNumber,
       etaMinutes: eta,
-      offeredFare,
+      offeredFare: safeOfferFare,
       status: 'pending',
       createdAt: now,
     };
@@ -270,7 +356,7 @@ export function submitOffer(
               timeline: [
                 ...r.timeline,
                 {
-                  label: `Offer Rs. ${offeredFare} received (${eta} min away)`,
+                  label: `Offer Rs. ${safeOfferFare} received (${eta} min away)`,
                   timestamp: now,
                   actor: driver.name,
                 },
@@ -279,7 +365,7 @@ export function submitOffer(
           : r
       ),
       activityLogs: [
-        makeLog('ride', driver.name, `Submitted offer of Rs. ${offeredFare} for ride ${rideId}`),
+        makeLog('ride', driver.name, `Submitted offer of Rs. ${safeOfferFare} for ride ${rideId}`),
         ...prev.activityLogs,
       ],
     };
@@ -305,6 +391,8 @@ export function acceptOffer(
       offer.offeredFare - (ride.discountAmount || 0)
     );
 
+    const rideOtp = ride.rideOtp || generateRideOtp();
+
     scheduleCloudSync(`accept-offer:${rideId}:${offerId}`, () =>
       syncAcceptOfferToCloud(rideId, offer, discountedFinal)
     );
@@ -316,6 +404,7 @@ export function acceptOffer(
           ? {
               ...r,
               status: 'driver_arriving',
+              rideOtp,
               driverId: offer.driverId,
               driverName: offer.driverName,
               driverPhone: driver?.phone || '',
@@ -381,6 +470,8 @@ export function acceptPassengerFareDirectly(
       createdAt: now,
     };
 
+    const rideOtp = ride.rideOtp || generateRideOtp();
+
     scheduleCloudSync(`direct-accept:${rideId}`, () =>
       syncDirectAcceptRideToCloud(rideId, driver, finalFare)
     );
@@ -392,6 +483,7 @@ export function acceptPassengerFareDirectly(
           ? {
               ...r,
               status: 'driver_arriving',
+              rideOtp,
               driverId: driver.id,
               driverName: driver.name,
               driverPhone: driver.phone,
@@ -449,9 +541,19 @@ export function raiseFareOffer(
   const now = new Date().toISOString();
   setState((prev) => {
     const ride = prev.rides.find((r) => r.id === rideId);
-    const nextFinal = Math.max(50, newFare - (ride?.discountAmount || 0));
+    if (!ride) return prev;
+    const minVehicleFare =
+      ride.serviceType === 'intercity' && ride.intercityDetails?.rideShareMode === 'shared'
+        ? 150
+        : prev.pricing.vehicles[ride.vehicleType].minimumFare;
+    const safeNewFare = Math.max(
+      minVehicleFare,
+      ride.offeredFare + 10,
+      Math.round(Number(newFare) || 0)
+    );
+    const nextFinal = Math.max(50, safeNewFare - (ride.discountAmount || 0));
     scheduleCloudSync(`raise-fare:${rideId}`, () =>
-      syncRaiseFareToCloud(rideId, newFare, nextFinal)
+      syncRaiseFareToCloud(rideId, safeNewFare, nextFinal)
     );
     return {
       ...prev,
@@ -459,18 +561,18 @@ export function raiseFareOffer(
         r.id === rideId
           ? {
               ...r,
-              offeredFare: newFare,
-              finalFare: Math.max(50, newFare - (r.discountAmount || 0)),
+              offeredFare: safeNewFare,
+              finalFare: nextFinal,
               offers: [],
               timeline: [
                 ...r.timeline,
-                { label: `Passenger raised fare offer to Rs. ${newFare}`, timestamp: now, actor: r.passengerName },
+                { label: `Passenger raised fare offer to Rs. ${safeNewFare}`, timestamp: now, actor: r.passengerName },
               ],
             }
           : r
       ),
       activityLogs: [
-        makeLog('ride', 'Passenger', `Raised fare for ride ${rideId} to Rs. ${newFare}`),
+        makeLog('ride', 'Passenger', `Raised fare for ride ${rideId} to Rs. ${safeNewFare}`),
         ...prev.activityLogs,
       ],
     };
@@ -497,16 +599,21 @@ export function updateRideStatus(
     const ride = prev.rides.find((r) => r.id === rideId);
     if (!ride) return prev;
 
-    const commissionAmount =
-      status === 'completed'
-        ? Math.round((ride.finalFare * prev.pricing.commissionPercent) / 100)
-        : ride.commissionAmount;
-    const driverPayout =
-      status === 'completed' ? ride.finalFare - commissionAmount : ride.driverPayout;
-
     const targetDriver = ride.driverId
       ? prev.drivers.find((d) => d.id === ride.driverId)
       : undefined;
+
+    const commissionInfo =
+      status === 'completed'
+        ? computeTieredCommission(ride.finalFare, prev.pricing, targetDriver?.joinedAt)
+        : null;
+
+    const commissionAmount =
+      status === 'completed' && commissionInfo
+        ? commissionInfo.amount
+        : ride.commissionAmount;
+    const driverPayout =
+      status === 'completed' ? ride.finalFare - commissionAmount : ride.driverPayout;
 
     const newWalletBalance =
       status === 'completed' && targetDriver
@@ -519,7 +626,7 @@ export function updateRideStatus(
       newWalletBalance < prev.pricing.minWalletBalance;
 
     const commissionTx: WalletTransaction | null =
-      status === 'completed' && targetDriver
+      status === 'completed' && targetDriver && commissionInfo
         ? {
             id: `wtx-${Date.now()}-${Math.floor(Math.random() * 999)}`,
             driverId: targetDriver.id,
@@ -527,7 +634,7 @@ export function updateRideStatus(
             type: 'commission_deduction',
             amount: -commissionAmount,
             balanceAfter: newWalletBalance,
-            note: `${prev.pricing.commissionPercent}% commission deducted for ride ${rideId} (Fare Rs. ${ride.finalFare})`,
+            note: `${commissionInfo.tierLabel} deducted for ride ${rideId} (Fare Rs. ${ride.finalFare})`,
             createdAt: now,
           }
         : null;
@@ -555,6 +662,8 @@ export function updateRideStatus(
               ...r,
               status,
               commissionAmount,
+              commissionRatePercent: commissionInfo?.rate ?? r.commissionRatePercent,
+              commissionTierLabel: commissionInfo?.tierLabel ?? r.commissionTierLabel,
               driverPayout,
               completedAt: status === 'completed' ? now : r.completedAt,
               timeline: [
@@ -652,7 +761,39 @@ export function rateRide(
     rides: prev.rides.map((r) =>
       r.id === rideId ? { ...r, passengerRatingGiven: rating, passengerComment: comment } : r
     ),
+    activityLogs: [
+      makeLog('ride', 'Passenger', `Rated driver ${rating}/5 for ride ${rideId}`),
+      ...prev.activityLogs,
+    ],
   }));
+}
+
+export function ratePassenger(
+  setState: SetKashGoState,
+  rideId: string,
+  rating: number,
+  comment: string
+): void {
+  setState((prev) => {
+    const ride = prev.rides.find((r) => r.id === rideId);
+    if (!ride) return prev;
+    return {
+      ...prev,
+      rides: prev.rides.map((r) =>
+        r.id === rideId ? { ...r, driverRatingGiven: rating, driverComment: comment } : r
+      ),
+      passengers: prev.passengers.map((p) => {
+        if (p.id !== ride.passengerId) return p;
+        const count = Math.max(1, p.totalRides);
+        const avg = Math.min(5, Math.max(1, (p.rating * (count - 1) + rating) / count));
+        return { ...p, rating: Number(avg.toFixed(2)) };
+      }),
+      activityLogs: [
+        makeLog('ride', ride.driverName || 'Driver', `Rated passenger ${rating}/5 for ride ${rideId}`),
+        ...prev.activityLogs,
+      ],
+    };
+  });
 }
 
 export function sendChatMessage(
@@ -706,6 +847,7 @@ export interface RegisterDriverInput {
   name: string;
   cnic: string;
   phone: string;
+  phoneVerified?: boolean;
   city: CityName;
   vehicleType: VehicleType;
   vehicleModel: string;
@@ -725,6 +867,7 @@ export function registerDriver(
     id: driverId,
     name: input.name,
     phone: input.phone,
+    phoneVerified: Boolean(input.phoneVerified),
     cnic: input.cnic,
     city: input.city,
     vehicleType: input.vehicleType,
@@ -1011,12 +1154,13 @@ export function togglePassengerBlock(
 export function updatePassengerProfile(
   setState: SetKashGoState,
   passengerId: string,
-  updates: { name: string; phone: string; city: CityName }
+  updates: { name: string; phone: string; city: CityName; phoneVerified?: boolean }
 ): void {
   const cleaned = {
-    name: updates.name.trim() || 'KashGo Rider',
+    name: updates.name.trim() || 'Safar-e-Kashmir Rider',
     phone: updates.phone.trim() || '0300-0000000',
     city: updates.city,
+    phoneVerified: Boolean(updates.phoneVerified),
   };
   scheduleCloudSync(`psg-profile:${passengerId}`, () =>
     syncUpdatePassengerProfileToCloud(passengerId, cleaned)
@@ -1025,6 +1169,22 @@ export function updatePassengerProfile(
     ...prev,
     passengers: prev.passengers.map((p) =>
       p.id === passengerId ? { ...p, ...cleaned } : p
+    ),
+  }));
+}
+
+export function verifyDriverPhone(
+  setState: SetKashGoState,
+  driverId: string,
+  formattedPhone: string
+): void {
+  scheduleCloudSync(`drv-phone:${driverId}`, () =>
+    syncVerifyDriverPhoneToCloud(driverId, formattedPhone)
+  );
+  setState((prev) => ({
+    ...prev,
+    drivers: prev.drivers.map((d) =>
+      d.id === driverId ? { ...d, phone: formattedPhone, phoneVerified: true } : d
     ),
   }));
 }

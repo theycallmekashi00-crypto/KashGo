@@ -4,6 +4,7 @@
  */
 
 import React, { useEffect, useRef, useState } from 'react';
+import { APIProvider } from '@vis.gl/react-google-maps';
 import { KashGoProvider, useKashGo } from './store/KashGoContext';
 import { LandingLogin } from './pages/LandingLogin';
 import { PassengerApp } from './pages/passenger/PassengerApp';
@@ -11,6 +12,8 @@ import { DriverApp } from './pages/driver/DriverApp';
 import { AdminApp } from './pages/admin/AdminApp';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { OfflineIndicator } from './components/OfflineIndicator';
+
+const GOOGLE_MAPS_API_KEY = (import.meta.env.VITE_GOOGLE_MAPS_API_KEY as string) || '';
 
 const AppRouter: React.FC = () => {
   const { session, setSession } = useKashGo();
@@ -138,12 +141,38 @@ const AppRouter: React.FC = () => {
 };
 
 export default function App() {
+  const [gmpQuotaExceeded, setGmpQuotaExceeded] = useState(false);
+
+  useEffect(() => {
+    const onQuotaExceeded = () => setGmpQuotaExceeded(true);
+    window.addEventListener('gmp-quota-exceeded', onQuotaExceeded);
+    return () => window.removeEventListener('gmp-quota-exceeded', onQuotaExceeded);
+  }, []);
+
   return (
     <ErrorBoundary>
-      <KashGoProvider>
-        <AppRouter />
-        <OfflineIndicator />
-      </KashGoProvider>
+      <APIProvider apiKey={GOOGLE_MAPS_API_KEY} region="PK" language="en">
+        <KashGoProvider>
+          {gmpQuotaExceeded && (
+            <div className="bg-amber-50 border-b border-amber-200 text-amber-900 px-4 py-2.5 text-xs md:text-sm text-center sticky top-0 z-[2000] shadow-sm">
+              <span>
+                Google Maps Platform quota reached. If you are the app owner, visit{' '}
+                <a
+                  href="https://developers.google.com/maps/ai/ai-studio?utm_campaign=gmp_mcp_codeassist_v1_aistudio#quota_exceeded_errors"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="underline font-semibold text-amber-950 hover:text-amber-800"
+                >
+                  maps developer site
+                </a>{' '}
+                for instructions to update your account.
+              </span>
+            </div>
+          )}
+          <AppRouter />
+          <OfflineIndicator />
+        </KashGoProvider>
+      </APIProvider>
     </ErrorBoundary>
   );
 }

@@ -64,7 +64,7 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
                 </div>
                 <div>
                   <h3 className="text-base font-bold text-slate-900 dark:text-white">
-                    {isIOS ? 'Install KashGo on iPhone / iPad' : 'Install KashGo on Android'}
+                    {isIOS ? 'Install Safar-e-Kashmir on iPhone / iPad' : 'Install Safar-e-Kashmir on Android'}
                   </h3>
                   <p className="text-xs text-slate-500 dark:text-slate-400">
                     Standalone Mobile App &amp; Play Store Ready
@@ -84,7 +84,7 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
             {isIOS ? (
               <ol className="text-xs text-slate-600 dark:text-slate-300 space-y-2 list-decimal list-inside">
                 <li>
-                  Open the live KashGo link in <strong>Safari</strong>.
+                  Open the live Safar-e-Kashmir link in <strong>Safari</strong>.
                 </li>
                 <li>
                   Tap the <strong>Share</strong> icon in Safari&rsquo;s toolbar.
@@ -100,7 +100,7 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
                     1. Direct Android Phone Install (No Play Store needed)
                   </p>
                   <p>
-                    Open the published KashGo URL in <strong>Google Chrome</strong> on Android, tap the{' '}
+                    Open the published Safar-e-Kashmir URL in <strong>Google Chrome</strong> on Android, tap the{' '}
                     <strong>⋮ menu</strong> at top-right, and choose <strong>Install app</strong> (or{' '}
                     <strong>Add to Home screen</strong>).
                   </p>
@@ -110,7 +110,7 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
                     2. Play Store (.AAB / .APK Package)
                   </p>
                   <p>
-                    Copy your published KashGo URL into <strong>PWABuilder.com</strong> to generate a
+                    Copy your published Safar-e-Kashmir URL into <strong>PWABuilder.com</strong> to generate a
                     Play Store Android App Bundle (<code>.aab</code>), or export the project with{' '}
                     <code>capacitor.config.json</code> for Android Studio.
                   </p>

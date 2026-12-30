@@ -30,7 +30,18 @@ import {
 import { KASHMIR_PLACES, DRIVER_AVATARS } from '../data/mockData';
 import { getPlaceLatLng } from '../utils/helpers';
 
-export const ADMIN_BOOTSTRAP_EMAIL = 'theycallmekashi00@gmail.com';
+export const OFFICIAL_APP_EMAIL = 'safarekashmir0@gmail.com';
+export const ADMIN_BOOTSTRAP_EMAIL = 'safarekashmir0@gmail.com';
+export const ADMIN_BOOTSTRAP_EMAILS = [
+  'safarekashmir0@gmail.com',
+  'theycallmekashi00@gmail.com',
+] as const;
+
+export function isAdminBootstrapEmail(email?: string | null): boolean {
+  if (!email) return false;
+  const lower = email.toLowerCase();
+  return (ADMIN_BOOTSTRAP_EMAILS as readonly string[]).includes(lower);
+}
 
 function sanitizeId(raw: string): string {
   return raw.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 120) || 'id';
@@ -76,8 +87,9 @@ export async function ensurePassengerDoc(passenger: {
     if (!snap.exists()) {
       await setDoc(ref, {
         uid,
-        name: clip(passenger.name, 80, 'KashGo Rider'),
+        name: clip(passenger.name, 80, 'Safar-e-Kashmir Rider'),
         phone: clip(passenger.phone, 24, '0300-0000000'),
+        phoneVerified: Boolean(auth.currentUser?.phoneNumber),
         city: validCity(passenger.city),
         rating: 5.0,
         totalRides: 0,
@@ -93,18 +105,41 @@ export async function ensurePassengerDoc(passenger: {
 
 export async function syncUpdatePassengerProfileToCloud(
   passengerUidRaw: string,
-  updates: { name: string; phone: string; city: CityName }
+  updates: { name: string; phone: string; city: CityName; phoneVerified?: boolean }
 ): Promise<void> {
   if (!isLiveCloudUser()) return;
   const uid = sanitizeId(passengerUidRaw);
   const path = `passengers/${uid}`;
   try {
+    const verifiedFlag = Boolean(updates.phoneVerified && auth.currentUser?.phoneNumber);
     await updateDoc(doc(db, 'passengers', uid), {
-      name: clip(updates.name, 80, 'KashGo Rider'),
+      name: clip(updates.name, 80, 'Safar-e-Kashmir Rider'),
       phone: clip(updates.phone, 24, '0300-0000000'),
+      phoneVerified: verifiedFlag,
       city: validCity(updates.city),
       updatedAt: serverTimestamp(),
     });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function syncVerifyDriverPhoneToCloud(
+  driverUidRaw: string,
+  phone: string
+): Promise<void> {
+  if (!isLiveCloudUser() || !auth.currentUser?.phoneNumber) return;
+  const uid = sanitizeId(driverUidRaw);
+  const path = `drivers_private/${uid}`;
+  try {
+    const snap = await getDoc(doc(db, 'drivers_private', uid));
+    if (snap.exists()) {
+      await updateDoc(doc(db, 'drivers_private', uid), {
+        phone: clip(phone, 24, '0345-0000000'),
+        phoneVerified: true,
+        updatedAt: serverTimestamp(),
+      });
+    }
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
@@ -120,7 +155,7 @@ export async function syncDriverRegistrationToCloud(driver: Driver): Promise<voi
     const pubSnap = await getDoc(pubRef);
     if (pubSnap.exists() && pubSnap.data()?.status === 'Rejected') {
       await updateDoc(pubRef, {
-        name: clip(driver.name, 80, 'KashGo Driver'),
+        name: clip(driver.name, 80, 'Safar-e-Kashmir Driver'),
         city: validCity(driver.city),
         vehicleType: validVehicle(driver.vehicleType),
         vehicleModel: clip(driver.vehicleModel, 80, 'Suzuki Alto'),
@@ -133,7 +168,7 @@ export async function syncDriverRegistrationToCloud(driver: Driver): Promise<voi
     } else if (!pubSnap.exists()) {
       await setDoc(pubRef, {
         uid,
-        name: clip(driver.name, 80, 'KashGo Driver'),
+        name: clip(driver.name, 80, 'Safar-e-Kashmir Driver'),
         city: validCity(driver.city),
         vehicleType: validVehicle(driver.vehicleType),
         vehicleModel: clip(driver.vehicleModel, 80, 'Suzuki Alto'),
@@ -151,18 +186,26 @@ export async function syncDriverRegistrationToCloud(driver: Driver): Promise<voi
     }
     const privRef = doc(db, 'drivers_private', uid);
     const privSnap = await getDoc(privRef);
+    const safePhone = driver.phone.trim().length >= 4 ? driver.phone : '0345-0000000';
+    const verifiedFlag = Boolean(driver.phoneVerified && auth.currentUser?.phoneNumber);
     if (!privSnap.exists()) {
-      const safePhone = driver.phone.trim().length >= 4 ? driver.phone : '0345-0000000';
       const safeCnic = driver.cnic.trim().length >= 5 ? driver.cnic : '82201-0000000-1';
       await setDoc(privRef, {
         uid,
         phone: clip(safePhone, 24, '0345-0000000'),
+        phoneVerified: verifiedFlag,
         cnic: clip(safeCnic, 24, '82201-0000000-1'),
         licenseDoc: clip(driver.licenseDoc, 120, 'Uploaded-DL.jpg'),
         vehicleDoc: clip(driver.vehicleDoc, 120, 'Uploaded-Reg.jpg'),
         walletBalance: 0,
         totalEarnings: 0,
         createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await updateDoc(privRef, {
+        phone: clip(safePhone, 24, '0345-0000000'),
+        phoneVerified: verifiedFlag,
         updatedAt: serverTimestamp(),
       });
     }
@@ -183,7 +226,7 @@ export async function syncCreateRideToCloud(ride: Ride): Promise<void> {
       id: rideId,
       serviceType: ride.serviceType || 'ride',
       passengerUid: uid,
-      passengerName: clip(ride.passengerName, 80, 'KashGo Rider'),
+      passengerName: clip(ride.passengerName, 80, 'Safar-e-Kashmir Rider'),
       passengerRating: Math.min(5, Math.max(1, Number(ride.passengerRating) || 5)),
       vehicleType: validVehicle(ride.vehicleType),
       city: validCity(ride.city),
@@ -1079,6 +1122,7 @@ export function subscribeLiveCloudData(
             id: d.id,
             name: String(data.name || 'Rider'),
             phone: String(data.phone || ''),
+            phoneVerified: Boolean(data.phoneVerified),
             city: validCity(data.city),
             rating: Number(data.rating || 5),
             totalRides: Number(data.totalRides || 0),
@@ -1110,6 +1154,7 @@ export function subscribeLiveCloudData(
         id,
         name: String(p.name || 'Driver'),
         phone: String(priv.phone || ''),
+        phoneVerified: Boolean(priv.phoneVerified),
         cnic: String(priv.cnic || ''),
         city: validCity(p.city),
         vehicleType: validVehicle(p.vehicleType),

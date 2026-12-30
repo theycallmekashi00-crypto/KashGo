@@ -68,7 +68,7 @@ import { SimulatedMap } from '../../components/SimulatedMap';
 import { AdminCharts } from '../../components/AdminCharts';
 import { PickupHeatmapPanel } from '../../components/PickupHeatmapPanel';
 import { aggregatePickupDemand } from '../../utils/heatmap';
-import { ADMIN_BOOTSTRAP_EMAIL } from '../../services/firebaseSync';
+import { isAdminBootstrapEmail } from '../../services/firebaseSync';
 
 type AdminSection =
   | 'dashboard'
@@ -101,7 +101,7 @@ export const AdminApp: React.FC = () => {
 
   const needsAdminGoogleAuth =
     !isCloudConnected ||
-    firebaseUser?.email?.toLowerCase() !== ADMIN_BOOTSTRAP_EMAIL;
+    !isAdminBootstrapEmail(firebaseUser?.email);
 
   const [section, setSection] = useState<AdminSection>('dashboard');
   const [sidebarOpen, setSidebarOpen] = useState(false);
@@ -877,7 +877,10 @@ export const AdminApp: React.FC = () => {
                             <div>
                               <div className="font-bold">{d.name}</div>
                               <div className="text-[11px] text-slate-500 font-mono-nums">
-                                {d.phone}
+                                {d.phone}{' '}
+                                {d.phoneVerified && (
+                                  <span className="text-[#16A34A] font-sans font-semibold">· OTP ✓</span>
+                                )}
                               </div>
                             </div>
                           </div>
@@ -962,7 +965,12 @@ export const AdminApp: React.FC = () => {
                     {filteredPassengers.map((p) => (
                       <tr key={p.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
                         <td className="p-3 font-bold">{p.name}</td>
-                        <td className="p-3 font-mono-nums">{p.phone}</td>
+                        <td className="p-3 font-mono-nums">
+                          {p.phone}{' '}
+                          {p.phoneVerified && (
+                            <span className="text-[#16A34A] font-sans font-semibold">· OTP ✓</span>
+                          )}
+                        </td>
                         <td className="p-3">{p.city}</td>
                         <td className="p-3 text-right font-mono-nums">{p.totalRides}</td>
                         <td className="p-3 text-right font-mono-nums">★ {p.rating}</td>
@@ -1154,7 +1162,7 @@ export const AdminApp: React.FC = () => {
                               replySupportTicket(
                                 setState,
                                 tk.id,
-                                ticketReplies[tk.id] || 'Resolved by KashGo Support.',
+                                ticketReplies[tk.id] || 'Resolved by Safar-e-Kashmir Support.',
                                 nextSt
                               )
                             }
@@ -1192,10 +1200,14 @@ export const AdminApp: React.FC = () => {
                 </div>
                 <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
                   <div className="text-xs text-slate-500">
-                    KashGo Commission ({state.pricing.commissionPercent}%)
+                    Safar-e-Kashmir Commission ({state.pricing.commissionPercent}% /{' '}
+                    {state.pricing.premiumCommissionPercent ?? 10}%)
                   </div>
                   <div className="text-xl font-extrabold font-mono-nums text-[#16A34A] mt-1">
                     {formatPKR(totalCommission)}
+                  </div>
+                  <div className="text-[10px] text-slate-400 mt-0.5 font-mono-nums">
+                    ≤ Rs. {state.pricing.premiumThresholdPkr ?? 1000}: {state.pricing.commissionPercent}% · &gt; Rs. {state.pricing.premiumThresholdPkr ?? 1000}: {state.pricing.premiumCommissionPercent ?? 10}%
                   </div>
                 </div>
                 <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
@@ -1410,16 +1422,65 @@ export const AdminApp: React.FC = () => {
               )}
 
               {/* Commission, Wallet Floor & Negotiation Range */}
-              <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 grid sm:grid-cols-4 gap-4">
+              <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 grid sm:grid-cols-3 lg:grid-cols-7 gap-3">
                 <div className="space-y-1">
-                  <label className="text-xs font-semibold">Platform Commission (%)</label>
+                  <label className="text-xs font-semibold">Standard Comm (%)</label>
                   <input
                     type="number"
+                    min={0}
+                    max={50}
                     value={pricingDraft.commissionPercent}
                     onChange={(e) =>
                       setPricingDraft((p) => ({
                         ...p,
                         commissionPercent: Number(e.target.value) || 0,
+                      }))
+                    }
+                    className="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-sm font-mono-nums"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label className="text-xs font-semibold">Premium Comm (%)</label>
+                  <input
+                    type="number"
+                    min={0}
+                    max={50}
+                    value={pricingDraft.premiumCommissionPercent ?? 10}
+                    onChange={(e) =>
+                      setPricingDraft((p) => ({
+                        ...p,
+                        premiumCommissionPercent: Number(e.target.value) || 0,
+                      }))
+                    }
+                    className="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-sm font-mono-nums"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label className="text-xs font-semibold">Threshold (PKR)</label>
+                  <input
+                    type="number"
+                    min={100}
+                    value={pricingDraft.premiumThresholdPkr ?? 1000}
+                    onChange={(e) =>
+                      setPricingDraft((p) => ({
+                        ...p,
+                        premiumThresholdPkr: Number(e.target.value) || 1000,
+                      }))
+                    }
+                    className="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-sm font-mono-nums"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label className="text-xs font-semibold">0% Offer (Days)</label>
+                  <input
+                    type="number"
+                    min={0}
+                    max={365}
+                    value={pricingDraft.onboardingZeroCommissionDays ?? 30}
+                    onChange={(e) =>
+                      setPricingDraft((p) => ({
+                        ...p,
+                        onboardingZeroCommissionDays: Number(e.target.value) || 0,
                       }))
                     }
                     className="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-sm font-mono-nums"
@@ -1752,7 +1813,7 @@ export const AdminApp: React.FC = () => {
                   type="email"
                   value={newAdminEmail}
                   onChange={(e) => setNewAdminEmail(e.target.value)}
-                  placeholder="Email (@kashgo.pk)"
+                  placeholder="Email (e.g. safarekashmir0@gmail.com)"
                   className="h-9 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-xs"
                   required
                 />

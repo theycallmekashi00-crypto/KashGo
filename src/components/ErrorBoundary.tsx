@@ -37,7 +37,7 @@ export class ErrorBoundary extends React.Component<
               onClick={() => window.location.reload()}
               className="w-full h-10 rounded-xl bg-[#16A34A] hover:bg-green-700 text-white text-xs font-semibold cursor-pointer"
             >
-              Reload KashGo
+              Reload Safar-e-Kashmir
             </button>
           </div>
         </div>

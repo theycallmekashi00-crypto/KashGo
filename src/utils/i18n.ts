@@ -2,8 +2,8 @@ import { Language } from '../types';
 
 const translations = {
   en: {
-    appName: 'KashGo',
-    tagline: 'Your Fare. Your Ride. Across Azad Kashmir.',
+    appName: 'Safar-e-Kashmir',
+    tagline: 'Ride With Trust. Travel With Peace.',
     selectRole: 'Choose your role to continue',
     passenger: 'Passenger',
     driver: 'Driver',
@@ -59,7 +59,7 @@ const translations = {
     todayEarnings: "Today's Earnings",
     pendingApprovalTitle: 'Verification Pending',
     pendingApprovalBody:
-      'Your documents are under review by KashGo Admin. Once approved in the Admin panel, you can immediately go online.',
+      'Your documents are under review by Safar-e-Kashmir Admin. Once approved in the Admin panel, you can immediately go online.',
     acceptOffer: 'Accept Fare',
     counterOffer: 'Counter',
     skip: 'Skip',
@@ -81,8 +81,8 @@ const translations = {
     parcelDetails: 'Parcel & Receiver Details',
   },
   ur: {
-    appName: 'کیش گو',
-    tagline: 'آپ کا کرایہ۔ آپ کا سفر۔ آزاد کشمیر بھر میں۔',
+    appName: 'سفرِ کشمیر',
+    tagline: 'اعتماد کے ساتھ سفر، سکون کے ساتھ منزل۔',
     selectRole: 'جاری رکھنے کے لیے اپنا کردار منتخب کریں',
     passenger: 'مسافر',
     driver: 'ڈرائیور',

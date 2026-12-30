@@ -21,6 +21,7 @@ import {
   Power,
   Send,
   ShieldAlert,
+  ShieldCheck,
   Star,
   Sun,
   Upload,
@@ -34,6 +35,7 @@ import {
   acceptPassengerFareDirectly,
   cancelRide,
   createSupportTicket,
+  ratePassenger,
   registerDriver,
   sendChatMessage,
   submitOffer,
@@ -42,9 +44,13 @@ import {
   triggerSOS,
   updateDriverGPSPosition,
   updateRideStatus,
+  verifyDriverPhone,
 } from '../../services/api';
 import { DRIVER_AVATARS, KASHMIR_PLACES } from '../../data/mockData';
 import { PWAInstallButton } from '../../components/PWAInstallButton';
+import { PhoneOtpVerifier } from '../../components/PhoneOtpVerifier';
+import { DriverPolicyModal } from '../../components/DriverPolicyModal';
+import { EmergencySosModal } from '../../components/EmergencySosModal';
 import { CityName, Ride, VehicleType } from '../../types';
 import {
   CITIES,
@@ -124,6 +130,16 @@ export const DriverApp: React.FC<DriverAppProps> = ({
   const [chatText, setChatText] = useState('');
   const [showCall, setShowCall] = useState(false);
   const [sosMsg, setSosMsg] = useState('');
+  const [showSosModal, setShowSosModal] = useState(false);
+  const [showCancelModal, setShowCancelModal] = useState(false);
+  const [cancelReason, setCancelReason] = useState('Passenger unreachable');
+  const [showPolicyModal, setShowPolicyModal] = useState(false);
+  const [policyAccepted, setPolicyAccepted] = useState(false);
+  const [otpInput, setOtpInput] = useState('');
+  const [otpError, setOtpError] = useState('');
+  const [reviewRide, setReviewRide] = useState<Ride | null>(null);
+  const [passengerStars, setPassengerStars] = useState(5);
+  const [passengerComment, setPassengerComment] = useState('');
 
   // Support ticket
   const [ticketSubject, setTicketSubject] = useState('');
@@ -141,6 +157,9 @@ export const DriverApp: React.FC<DriverAppProps> = ({
   const [regName, setRegName] = useState(firebaseUser?.displayName || '');
   const [regCnic, setRegCnic] = useState('');
   const [regPhone, setRegPhone] = useState('');
+  const [regPhoneVerified, setRegPhoneVerified] = useState(Boolean(firebaseUser?.phoneNumber));
+  const [showProfilePhoneVerify, setShowProfilePhoneVerify] = useState(false);
+  const [profilePhoneInput, setProfilePhoneInput] = useState('');
   const [regCity, setRegCity] = useState<CityName>('Muzaffarabad');
   const [regVehicleType, setRegVehicleType] = useState<VehicleType>('car');
   const [regModel, setRegModel] = useState('');
@@ -257,10 +276,15 @@ export const DriverApp: React.FC<DriverAppProps> = ({
 
   const handleRegisterSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    if (!policyAccepted) {
+      setShowPolicyModal(true);
+      return;
+    }
     const created = registerDriver(setState, {
       name: regName.trim() || 'New Driver',
       cnic: regCnic.trim(),
       phone: regPhone.trim(),
+      phoneVerified: regPhoneVerified,
       city: regCity,
       vehicleType: regVehicleType,
       vehicleModel: regModel.trim() || 'Suzuki Alto',
@@ -269,6 +293,12 @@ export const DriverApp: React.FC<DriverAppProps> = ({
       vehicleDoc: regVehicleFile,
       photo: regPhoto,
     });
+    setState((prev) => ({
+      ...prev,
+      drivers: prev.drivers.map((d) =>
+        d.id === created.id ? { ...d, policyAcceptedAt: new Date().toISOString() } : d
+      ),
+    }));
     setSession((s) => ({ ...s, driverAuthId: created.id, activeRole: 'driver' }));
     setShowRegistration(false);
     onFinishRegistration?.();
@@ -312,7 +342,7 @@ export const DriverApp: React.FC<DriverAppProps> = ({
     });
     setTicketSubject('');
     setTicketMessage('');
-    setTicketSent('Ticket sent to KashGo Admin.');
+    setTicketSent('Ticket sent to Safar-e-Kashmir Admin.');
     setTimeout(() => setTicketSent(''), 3500);
   };
 
@@ -442,13 +472,21 @@ export const DriverApp: React.FC<DriverAppProps> = ({
                 className="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-mono-nums"
                 required
               />
-              <input
-                type="tel"
-                value={regPhone}
-                onChange={(e) => setRegPhone(e.target.value)}
+              <PhoneOtpVerifier
+                phone={regPhone}
+                onPhoneChange={(val) => {
+                  setRegPhone(val);
+                  setRegPhoneVerified(false);
+                }}
+                verifiedPhone={firebaseUser?.phoneNumber || undefined}
+                isVerified={regPhoneVerified}
+                lang={lang}
                 placeholder="Phone (e.g. 0345-5123456)"
-                className="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-mono-nums"
                 required
+                onVerified={(formatted) => {
+                  setRegPhone(formatted);
+                  setRegPhoneVerified(true);
+                }}
               />
 
               <div className="grid grid-cols-2 gap-2">
@@ -522,9 +560,45 @@ export const DriverApp: React.FC<DriverAppProps> = ({
                 </label>
               </div>
 
+              {/* Commission Policy & Essential Guidelines Consent (Urdu & English) */}
+              <div className="p-3 rounded-xl border border-emerald-200 dark:border-emerald-900 bg-emerald-50/70 dark:bg-emerald-950/30 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-extrabold text-[#0B3B24] dark:text-emerald-300">
+                    {lang === 'ur' ? 'کمیشن پالیسی و ہدایات' : 'Commission Policy & Guidelines'}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setShowPolicyModal(true)}
+                    className="text-[11px] font-bold text-[#16A34A] underline cursor-pointer"
+                  >
+                    {lang === 'ur' ? 'اردو / English میں پڑھیں' : 'Read UR / EN'}
+                  </button>
+                </div>
+                <p className="text-[11px] text-slate-600 dark:text-slate-300 leading-snug">
+                  • First <strong>{state.pricing.onboardingZeroCommissionDays ?? 30} days</strong>: <strong>0%</strong> commission.{' '}
+                  • Up to Rs. {state.pricing.premiumThresholdPkr ?? 1000}: <strong>{state.pricing.commissionPercent}%</strong>.{' '}
+                  • Above Rs. {state.pricing.premiumThresholdPkr ?? 1000}: <strong>{state.pricing.premiumCommissionPercent ?? 10}%</strong>.
+                </p>
+                <label className="flex items-start gap-2 text-[11px] font-semibold cursor-pointer pt-0.5">
+                  <input
+                    type="checkbox"
+                    checked={policyAccepted}
+                    onChange={(e) => setPolicyAccepted(e.target.checked)}
+                    className="mt-0.5 accent-[#16A34A]"
+                    required
+                  />
+                  <span>
+                    {lang === 'ur'
+                      ? 'میں نے سفرِ کشمیر کی کمیشن پالیسی اور ڈرائیور ہدایات پڑھ لی ہیں اور متفق ہوں۔'
+                      : 'I have read and agree to the Safar-e-Kashmir Commission Policy & Guidelines.'}
+                  </span>
+                </label>
+              </div>
+
               <button
                 type="submit"
-                className="w-full min-h-[46px] rounded-xl bg-[#16A34A] hover:bg-green-700 text-white font-bold text-sm cursor-pointer"
+                disabled={!policyAccepted}
+                className="w-full min-h-[46px] rounded-xl bg-[#16A34A] hover:bg-green-700 text-white font-bold text-sm cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
               >
                 Submit Application for Approval
               </button>
@@ -625,7 +699,7 @@ export const DriverApp: React.FC<DriverAppProps> = ({
                       <p className="text-xs text-slate-600 dark:text-slate-300">
                         {driver.status === 'Pending'
                           ? t('pendingApprovalBody', lang)
-                          : driver.rejectionReason || 'Contact KashGo Admin for assistance.'}
+                          : driver.rejectionReason || 'Contact Safar-e-Kashmir Admin for assistance.'}
                       </p>
                       {driver.status === 'Rejected' && (
                         <button
@@ -661,7 +735,7 @@ export const DriverApp: React.FC<DriverAppProps> = ({
                         </span>
                       </div>
                       <p className="text-[11px] text-red-700/90 dark:text-red-200/90">
-                        KashGo deducts {state.pricing.commissionPercent}% commission per ride. Top up via JazzCash or Easypaisa to go Online.
+                        Safar-e-Kashmir: 0% for first {state.pricing.onboardingZeroCommissionDays ?? 30} days, {state.pricing.commissionPercent}% up to Rs. {state.pricing.premiumThresholdPkr ?? 1000}, and {state.pricing.premiumCommissionPercent ?? 10}% above Rs. {state.pricing.premiumThresholdPkr ?? 1000}. Top up via JazzCash or Easypaisa to go Online.
                       </p>
                       <button
                         type="button"
@@ -808,17 +882,42 @@ export const DriverApp: React.FC<DriverAppProps> = ({
                         </button>
                         <button
                           type="button"
-                          onClick={handleDriverSOS}
+                          onClick={() => setShowSosModal(true)}
                           className="min-h-[42px] rounded-xl bg-red-600 text-white text-xs font-bold inline-flex items-center justify-center gap-1 cursor-pointer"
                         >
                           <ShieldAlert className="w-3.5 h-3.5" />
-                          <span>{t('sos', lang)}</span>
+                          <span>SOS / 15</span>
                         </button>
                       </div>
 
                       {sosMsg && (
                         <div className="p-2 rounded-lg bg-red-100 text-red-700 text-xs font-semibold">
                           {sosMsg}
+                        </div>
+                      )}
+
+                      {/* OTP Gate when Driver Arrived */}
+                      {activeRide.status === 'driver_arrived' && activeRide.rideOtp && (
+                        <div className="p-2.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-900 space-y-1.5">
+                          <label className="text-[11px] font-bold text-[#0B3B24] dark:text-emerald-200 block">
+                            {lang === 'ur'
+                              ? 'مسافر سے 4 ہندسوں کا Ride OTP لے کر درج کریں:'
+                              : 'Ask passenger for 4-digit Ride OTP:'}
+                          </label>
+                          <input
+                            type="text"
+                            maxLength={4}
+                            value={otpInput}
+                            onChange={(e) => {
+                              setOtpInput(e.target.value.replace(/\D/g, '').slice(0, 4));
+                              setOtpError('');
+                            }}
+                            placeholder="e.g. 4827"
+                            className="w-full h-9 px-3 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-center text-sm font-mono-nums font-bold tracking-widest"
+                          />
+                          {otpError && (
+                            <p className="text-[11px] font-semibold text-red-600">{otpError}</p>
+                          )}
                         </div>
                       )}
 
@@ -838,9 +937,19 @@ export const DriverApp: React.FC<DriverAppProps> = ({
                         {activeRide.status === 'driver_arrived' && (
                           <button
                             type="button"
-                            onClick={() =>
-                              updateRideStatus(setState, activeRide.id, 'in_progress', driver.name)
-                            }
+                            onClick={() => {
+                              if (activeRide.rideOtp && otpInput.trim() !== activeRide.rideOtp) {
+                                setOtpError(
+                                  lang === 'ur'
+                                    ? 'غلط OTP! براہِ کرم مسافر سے درست کوڈ پوچھیں۔'
+                                    : 'Incorrect OTP! Please verify the 4-digit code with passenger.'
+                                );
+                                return;
+                              }
+                              setOtpInput('');
+                              setOtpError('');
+                              updateRideStatus(setState, activeRide.id, 'in_progress', driver.name);
+                            }}
                             className="col-span-2 min-h-[46px] rounded-xl bg-[#16A34A] hover:bg-green-700 text-white font-bold text-xs cursor-pointer"
                           >
                             {t('startRide', lang)}
@@ -849,9 +958,13 @@ export const DriverApp: React.FC<DriverAppProps> = ({
                         {activeRide.status === 'in_progress' && (
                           <button
                             type="button"
-                            onClick={() =>
-                              updateRideStatus(setState, activeRide.id, 'completed', driver.name)
-                            }
+                            onClick={() => {
+                              const finishing = activeRide;
+                              updateRideStatus(setState, activeRide.id, 'completed', driver.name);
+                              setReviewRide(finishing);
+                              setPassengerStars(5);
+                              setPassengerComment('');
+                            }}
                             className="col-span-2 min-h-[46px] rounded-xl bg-[#16A34A] hover:bg-green-700 text-white font-bold text-xs cursor-pointer"
                           >
                             {t('completeRide', lang)}
@@ -860,18 +973,10 @@ export const DriverApp: React.FC<DriverAppProps> = ({
 
                         <button
                           type="button"
-                          onClick={() =>
-                            cancelRide(
-                              setState,
-                              activeRide.id,
-                              'Driver cancelled trip',
-                              'driver',
-                              driver.name
-                            )
-                          }
-                          className="min-h-[46px] rounded-xl border border-red-200 dark:border-red-900 text-red-600 text-xs font-semibold cursor-pointer"
+                          onClick={() => setShowCancelModal(true)}
+                          className="col-span-2 min-h-[44px] rounded-xl border border-red-300 dark:border-red-900 text-red-600 dark:text-red-400 text-xs font-bold hover:bg-red-50 dark:hover:bg-red-950/30 cursor-pointer"
                         >
-                          Cancel
+                          {t('cancelRide', lang)}
                         </button>
                       </div>
                     </div>
@@ -1016,34 +1121,71 @@ export const DriverApp: React.FC<DriverAppProps> = ({
                               </div>
 
                               {/* Counter offer bar */}
-                              <div className="flex items-center gap-2">
-                                <input
-                                  type="number"
-                                  value={customPrice}
-                                  onChange={(e) =>
-                                    setCounterPrices((prev) => ({
-                                      ...prev,
-                                      [req.id]: e.target.value,
-                                    }))
-                                  }
-                                  className="flex-1 h-9 px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-mono-nums"
-                                />
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    submitOffer(
-                                      setState,
-                                      req.id,
-                                      driver,
-                                      Number(customPrice) || req.offeredFare + 30,
-                                      3
-                                    )
-                                  }
-                                  className="h-9 px-3 rounded-lg bg-slate-900 dark:bg-white text-white dark:text-slate-900 text-xs font-bold whitespace-nowrap cursor-pointer"
-                                >
-                                  {t('counterOffer', lang)}
-                                </button>
-                              </div>
+                              {(() => {
+                                const minCounterFare =
+                                  req.serviceType === 'intercity' &&
+                                  req.intercityDetails?.rideShareMode === 'shared'
+                                    ? 150
+                                    : state.pricing.vehicles[req.vehicleType].minimumFare;
+                                const counterNum = Number(customPrice);
+                                const isCounterInvalid =
+                                  customPrice.trim() === '' ||
+                                  !Number.isFinite(counterNum) ||
+                                  counterNum < minCounterFare;
+                                return (
+                                  <div className="space-y-1">
+                                    <div className="flex items-center gap-2">
+                                      <input
+                                        type="number"
+                                        min={minCounterFare}
+                                        value={customPrice}
+                                        onChange={(e) =>
+                                          setCounterPrices((prev) => ({
+                                            ...prev,
+                                            [req.id]: e.target.value,
+                                          }))
+                                        }
+                                        onBlur={() => {
+                                          if (isCounterInvalid) {
+                                            setCounterPrices((prev) => ({
+                                              ...prev,
+                                              [req.id]: String(minCounterFare),
+                                            }));
+                                          }
+                                        }}
+                                        className={`flex-1 h-9 px-3 rounded-lg border bg-white dark:bg-slate-950 text-xs font-mono-nums ${
+                                          isCounterInvalid
+                                            ? 'border-red-500 text-red-600'
+                                            : 'border-slate-200 dark:border-slate-700'
+                                        }`}
+                                      />
+                                      <button
+                                        type="button"
+                                        disabled={isCounterInvalid}
+                                        onClick={() =>
+                                          submitOffer(
+                                            setState,
+                                            req.id,
+                                            driver,
+                                            Math.max(minCounterFare, Math.round(counterNum)),
+                                            3
+                                          )
+                                        }
+                                        className="h-9 px-3 rounded-lg bg-slate-900 dark:bg-white text-white dark:text-slate-900 text-xs font-bold whitespace-nowrap cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                                      >
+                                        {t('counterOffer', lang)}
+                                      </button>
+                                    </div>
+                                    {isCounterInvalid && (
+                                      <p className="text-[11px] font-semibold text-red-600 dark:text-red-400">
+                                        {lang === 'ur'
+                                          ? `کم از کم کرایہ ${formatPKR(minCounterFare)} ہے`
+                                          : `Minimum fare is ${formatPKR(minCounterFare)}`}
+                                      </p>
+                                    )}
+                                  </div>
+                                );
+                              })()}
                             </div>
                           );
                         })
@@ -1088,7 +1230,7 @@ export const DriverApp: React.FC<DriverAppProps> = ({
                     </div>
                     <div className="p-3 rounded-2xl border border-slate-200 dark:border-slate-800">
                       <div className="text-[11px] text-slate-500">
-                        Wallet (Fee {state.pricing.commissionPercent}%)
+                        Wallet ({state.pricing.commissionPercent}% / {state.pricing.premiumCommissionPercent ?? 10}%)
                       </div>
                       <div
                         className={`text-lg font-extrabold font-mono-nums ${
@@ -1098,6 +1240,25 @@ export const DriverApp: React.FC<DriverAppProps> = ({
                         {formatPKR(driver.walletBalance)}
                       </div>
                     </div>
+                  </div>
+
+                  {/* Commission Policy Quick Banner */}
+                  <div className="p-3 rounded-2xl border border-emerald-200 dark:border-emerald-900 bg-emerald-50/70 dark:bg-emerald-950/30 flex items-center justify-between gap-2 text-xs">
+                    <div className="min-w-0">
+                      <p className="font-bold text-[#0B3B24] dark:text-emerald-300">
+                        Commission: 0% First {state.pricing.onboardingZeroCommissionDays ?? 30}d · {state.pricing.commissionPercent}% (≤ Rs. {state.pricing.premiumThresholdPkr ?? 1000}) · {state.pricing.premiumCommissionPercent ?? 10}% (&gt; Rs. {state.pricing.premiumThresholdPkr ?? 1000})
+                      </p>
+                      <p className="text-[11px] text-slate-600 dark:text-slate-300">
+                        Cancelled rides: 0% commission.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setShowPolicyModal(true)}
+                      className="px-2.5 py-1.5 rounded-lg bg-[#0B3B24] text-white text-[11px] font-bold shrink-0 cursor-pointer"
+                    >
+                      Policy (UR/EN)
+                    </button>
                   </div>
 
                   {/* Wallet Transactions Ledger */}
@@ -1221,26 +1382,62 @@ export const DriverApp: React.FC<DriverAppProps> = ({
               {/* TAB 4: Profile */}
               {tab === 'profile' && (
                 <div className="space-y-4">
-                  <div className="p-4 rounded-2xl border border-slate-200 dark:border-slate-800 flex items-center gap-3">
-                    <Avatar src={driver.photo} name={driver.name} size="lg" />
-                    <div>
-                      <h2 className="text-base font-bold">{driver.name}</h2>
-                      <p className="text-xs text-slate-500 font-mono-nums">{driver.phone}</p>
-                      <p className="text-xs font-semibold mt-0.5">
-                        ★ {driver.rating} · {driver.totalTrips} trips ·{' '}
-                        <span
-                          className={
-                            driver.status === 'Approved'
-                              ? 'text-[#16A34A]'
-                              : driver.status === 'Pending'
-                              ? 'text-amber-600'
-                              : 'text-red-600'
-                          }
-                        >
-                          {driver.status}
-                        </span>
-                      </p>
+                  <div className="p-4 rounded-2xl border border-slate-200 dark:border-slate-800 space-y-3">
+                    <div className="flex items-center gap-3">
+                      <Avatar src={driver.photo} name={driver.name} size="lg" />
+                      <div className="min-w-0 flex-1">
+                        <h2 className="text-base font-bold">{driver.name}</h2>
+                        <p className="text-xs text-slate-500 font-mono-nums flex flex-wrap items-center gap-1.5">
+                          <span>{driver.phone}</span>
+                          {driver.phoneVerified ? (
+                            <span className="inline-flex items-center gap-0.5 text-[11px] font-sans font-semibold text-[#16A34A]">
+                              <ShieldCheck className="w-3.5 h-3.5" />
+                              OTP Verified
+                            </span>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setProfilePhoneInput(driver.phone);
+                                setShowProfilePhoneVerify((v) => !v);
+                              }}
+                              className="text-[11px] font-sans font-semibold text-amber-600 hover:underline cursor-pointer"
+                            >
+                              {showProfilePhoneVerify ? 'Close' : 'Verify OTP →'}
+                            </button>
+                          )}
+                        </p>
+                        <p className="text-xs font-semibold mt-0.5">
+                          ★ {driver.rating} · {driver.totalTrips} trips ·{' '}
+                          <span
+                            className={
+                              driver.status === 'Approved'
+                                ? 'text-[#16A34A]'
+                                : driver.status === 'Pending'
+                                ? 'text-amber-600'
+                                : 'text-red-600'
+                            }
+                          >
+                            {driver.status}
+                          </span>
+                        </p>
+                      </div>
                     </div>
+
+                    {showProfilePhoneVerify && (
+                      <PhoneOtpVerifier
+                        phone={profilePhoneInput}
+                        onPhoneChange={setProfilePhoneInput}
+                        verifiedPhone={driver.phoneVerified ? driver.phone : undefined}
+                        isVerified={Boolean(driver.phoneVerified)}
+                        lang={lang}
+                        placeholder="03xx-xxxxxxx"
+                        onVerified={(formatted) => {
+                          verifyDriverPhone(setState, driver.id, formatted);
+                          setShowProfilePhoneVerify(false);
+                        }}
+                      />
+                    )}
                   </div>
 
                   {/* Documents Status */}
@@ -1576,6 +1773,140 @@ export const DriverApp: React.FC<DriverAppProps> = ({
               >
                 Confirm Wallet Top-Up ({formatPKR(topUpAmount)})
               </button>
+            </div>
+          </div>
+        )}
+
+        {/* Driver Cancel Reason Modal */}
+        {showCancelModal && activeRide && driver && (
+          <div className="fixed inset-0 z-[1200] bg-black/55 flex items-end sm:items-center justify-center p-4">
+            <div className="w-full max-w-md bg-white dark:bg-slate-900 rounded-2xl p-5 space-y-4 border border-slate-200 dark:border-slate-800 shadow-2xl">
+              <h4 className="text-base font-bold">
+                {lang === 'ur' ? 'سواری منسوخ کریں؟' : 'Cancel Ride?'}
+              </h4>
+              <div className="space-y-2">
+                {[
+                  { value: 'Passenger unreachable', ur: 'مسافر سے رابطہ نہیں ہو رہا' },
+                  { value: 'Vehicle issue', ur: 'گاڑی میں مسئلہ آ گیا ہے' },
+                  { value: 'Traffic / road blocked', ur: 'ٹریفک یا سڑک بند ہے' },
+                  { value: 'Changed availability', ur: 'اس وقت سواری نہیں کر سکتا' },
+                ].map((opt) => (
+                  <label
+                    key={opt.value}
+                    className="flex items-center gap-2.5 p-2.5 rounded-xl border border-slate-200 dark:border-slate-800 text-xs cursor-pointer"
+                  >
+                    <input
+                      type="radio"
+                      name="driverCancelReason"
+                      checked={cancelReason === opt.value}
+                      onChange={() => setCancelReason(opt.value)}
+                    />
+                    <span>{lang === 'ur' ? opt.ur : opt.value}</span>
+                  </label>
+                ))}
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowCancelModal(false)}
+                  className="min-h-[42px] rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold cursor-pointer"
+                >
+                  {lang === 'ur' ? 'نہیں، جاری رکھیں' : 'Keep Ride'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    cancelRide(setState, activeRide.id, cancelReason, 'driver', driver.name);
+                    setShowCancelModal(false);
+                  }}
+                  className="min-h-[42px] rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-bold cursor-pointer"
+                >
+                  {lang === 'ur' ? 'منسوخی پکی کریں' : 'Confirm Cancel'}
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+        {/* Bilingual Driver Commission Policy Modal */}
+        <DriverPolicyModal
+          open={showPolicyModal}
+          initialLang={lang}
+          standardPct={state.pricing.commissionPercent}
+          premiumPct={state.pricing.premiumCommissionPercent ?? 10}
+          thresholdPkr={state.pricing.premiumThresholdPkr ?? 1000}
+          onboardingDays={state.pricing.onboardingZeroCommissionDays ?? 30}
+          requireAcceptButton={showRegistration && !policyAccepted}
+          onAccept={() => setPolicyAccepted(true)}
+          onClose={() => setShowPolicyModal(false)}
+        />
+
+        {/* Emergency SOS Modal with direct Police 15 call */}
+        <EmergencySosModal
+          open={showSosModal}
+          ride={activeRide ?? null}
+          lang={lang}
+          role="driver"
+          onSendAdminAlert={handleDriverSOS}
+          onClose={() => setShowSosModal(false)}
+        />
+
+        {/* Post-Ride Passenger Review Modal (Driver -> Passenger) */}
+        {reviewRide && (
+          <div className="fixed inset-0 z-[1300] bg-black/55 flex items-end sm:items-center justify-center p-4">
+            <div className="w-full max-w-md bg-white dark:bg-slate-900 rounded-2xl p-5 space-y-4 border border-slate-200 dark:border-slate-800 shadow-2xl text-center">
+              <CheckCircle2 className="w-10 h-10 text-[#16A34A] mx-auto" />
+              <div>
+                <h4 className="text-base font-bold">
+                  {lang === 'ur' ? 'سفر مکمل! مسافر کو ریٹنگ دیں' : 'Ride Completed! Rate Passenger'}
+                </h4>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  {reviewRide.passengerName} · {formatPKR(reviewRide.finalFare)}
+                </p>
+              </div>
+              <div className="flex items-center justify-center gap-2">
+                {[1, 2, 3, 4, 5].map((star) => (
+                  <button
+                    key={star}
+                    type="button"
+                    onClick={() => setPassengerStars(star)}
+                    className="p-1.5 cursor-pointer"
+                  >
+                    <Star
+                      className={`w-7 h-7 ${
+                        star <= passengerStars
+                          ? 'text-amber-400 fill-amber-400'
+                          : 'text-slate-300 dark:text-slate-700'
+                      }`}
+                    />
+                  </button>
+                ))}
+              </div>
+              <textarea
+                value={passengerComment}
+                onChange={(e) => setPassengerComment(e.target.value)}
+                rows={2}
+                placeholder={lang === 'ur' ? 'تبصرہ لکھیں (اختیاری)...' : 'Add a note about passenger (optional)...'}
+                className="w-full p-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-xs"
+              />
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => setReviewRide(null)}
+                  className="min-h-[42px] rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold cursor-pointer"
+                >
+                  {lang === 'ur' ? 'چھوڑ دیں' : 'Skip'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    ratePassenger(setState, reviewRide.id, passengerStars, passengerComment);
+                    setReviewRide(null);
+                  }}
+                  className="min-h-[42px] rounded-xl bg-[#16A34A] text-white text-xs font-bold cursor-pointer"
+                >
+                  {lang === 'ur' ? 'ریٹنگ بھیجیں' : 'Submit Review'}
+                </button>
+              </div>
             </div>
           </div>
         )}

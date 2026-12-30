@@ -27,6 +27,7 @@ import {
   Send,
   Share2,
   ShieldAlert,
+  ShieldCheck,
   Star,
   Sun,
   Tag,
@@ -72,8 +73,11 @@ import { t } from '../../utils/i18n';
 import { KashGoLogo } from '../../components/KashGoLogo';
 import { Avatar } from '../../components/Avatar';
 import { SimulatedMap } from '../../components/SimulatedMap';
+import { GooglePinPickerModal } from '../../components/GooglePinPickerModal';
 import { VehicleIcon } from '../../components/VehicleIcon';
 import { PWAInstallButton } from '../../components/PWAInstallButton';
+import { PhoneOtpVerifier } from '../../components/PhoneOtpVerifier';
+import { EmergencySosModal } from '../../components/EmergencySosModal';
 
 import { ensurePassengerDoc } from '../../services/firebaseSync';
 
@@ -117,7 +121,7 @@ export const PassengerApp: React.FC = () => {
     if (isCloudConnected && firebaseUser) {
       return {
         id: firebaseUser.uid,
-        name: firebaseUser.displayName || 'KashGo Rider',
+        name: firebaseUser.displayName || 'Safar-e-Kashmir Rider',
         phone: firebaseUser.phoneNumber || '',
         city: 'Muzaffarabad' as CityName,
         rating: 5.0,
@@ -141,7 +145,7 @@ export const PassengerApp: React.FC = () => {
     if (!existsInCloud) {
       void ensurePassengerDoc({
         uid: firebaseUser.uid,
-        name: firebaseUser.displayName || 'KashGo Rider',
+        name: firebaseUser.displayName || 'Safar-e-Kashmir Rider',
         phone: firebaseUser.phoneNumber || '0300-6200000',
         city: 'Muzaffarabad',
       }).catch(() => {
@@ -172,6 +176,13 @@ export const PassengerApp: React.FC = () => {
   const [serviceType, setServiceType] = useState<ServiceType>('ride');
   const [intercityShareMode, setIntercityShareMode] = useState<'private' | 'shared'>('private');
   const [intercitySeats, setIntercitySeats] = useState<number>(1);
+  // Smart booking options
+  const [isScheduled, setIsScheduled] = useState(false);
+  const [scheduledAt, setScheduledAt] = useState('');
+  const [isRoundTrip, setIsRoundTrip] = useState(false);
+  const [bookForFamily, setBookForFamily] = useState(false);
+  const [familyName, setFamilyName] = useState('');
+  const [familyPhone, setFamilyPhone] = useState('');
   const [parcelType, setParcelType] = useState('Documents / Small Box');
   const [packageSize, setPackageSize] = useState<'Small' | 'Medium' | 'Large'>('Small');
   const [recipientName, setRecipientName] = useState('');
@@ -267,6 +278,10 @@ export const PassengerApp: React.FC = () => {
     [suggestedFare, state.pricing]
   );
 
+  const isFareTooLow = !Number.isFinite(offeredFare) || offeredFare < minAllowedFare;
+  const isFareTooHigh = Number.isFinite(offeredFare) && offeredFare > maxAllowedFare;
+  const isFareInvalid = isFareTooLow || isFareTooHigh;
+
   useEffect(() => {
     setOfferedFare(suggestedFare);
   }, [suggestedFare]);
@@ -275,6 +290,7 @@ export const PassengerApp: React.FC = () => {
   const [showChat, setShowChat] = useState(false);
   const [chatText, setChatText] = useState('');
   const [showCallOverlay, setShowCallOverlay] = useState(false);
+  const [showSosModal, setShowSosModal] = useState(false);
   const [showCancelModal, setShowCancelModal] = useState(false);
   const [cancelReason, setCancelReason] = useState('Driver took too long');
   const [shareToast, setShareToast] = useState('');
@@ -294,11 +310,16 @@ export const PassengerApp: React.FC = () => {
   const [supportRideId, setSupportRideId] = useState('');
   const [supportSuccess, setSupportSuccess] = useState('');
 
-  // Profile edit
+  // Profile edit & Phone OTP verification
   const [editingProfile, setEditingProfile] = useState(false);
   const [profileName, setProfileName] = useState(passenger?.name || '');
   const [profilePhone, setProfilePhone] = useState(passenger?.phone || '');
   const [profileCity, setProfileCity] = useState<CityName>(passenger?.city || 'Muzaffarabad');
+  const [profilePhoneVerified, setProfilePhoneVerified] = useState(
+    Boolean(passenger?.phoneVerified || firebaseUser?.phoneNumber)
+  );
+  const [showHomePhoneVerify, setShowHomePhoneVerify] = useState(false);
+  const [homeVerifyPhone, setHomeVerifyPhone] = useState(passenger?.phone || '');
 
   const passengerRides = useMemo(
     () => state.rides.filter((r) => r.passengerId === passengerId),
@@ -600,8 +621,8 @@ export const PassengerApp: React.FC = () => {
   };
 
   const handleRequestRide = () => {
-    if (!passenger) return;
-    const clampedFare = Math.min(maxAllowedFare, Math.max(minAllowedFare, offeredFare));
+    if (!passenger || isFareInvalid) return;
+    const clampedFare = Math.min(maxAllowedFare, Math.max(minAllowedFare, Math.round(offeredFare)));
     const newId = createRideRequest(setState, {
       passenger,
       pickup,
@@ -628,6 +649,10 @@ export const PassengerApp: React.FC = () => {
               fragile: fragileParcel,
             }
           : undefined,
+      scheduledAt: isScheduled && scheduledAt ? scheduledAt : undefined,
+      isRoundTrip,
+      bookedForName: bookForFamily ? familyName.trim() : undefined,
+      bookedForPhone: bookForFamily ? familyPhone.trim() : undefined,
     });
     setActiveRideId(newId);
     setRatingStars(5);
@@ -648,19 +673,19 @@ export const PassengerApp: React.FC = () => {
       x: (activeRide.pickup.x + activeRide.dropoff.x) / 2,
       y: (activeRide.pickup.y + activeRide.dropoff.y) / 2,
     });
-    setSosToast(`SOS Alert ${sosId} sent to KashGo Safety Admin!`);
+    setSosToast(`SOS Alert ${sosId} sent to Safar-e-Kashmir Safety Admin!`);
     setTimeout(() => setSosToast(''), 4000);
   };
 
   const handleShareTrip = async () => {
     if (!activeRide) return;
     const shareUrl = `${window.location.origin}/?ride=${encodeURIComponent(activeRide.id)}`;
-    const shareText = `KashGo Live Ride ${activeRide.id}: ${activeRide.pickup.name} → ${activeRide.dropoff.name}${
+    const shareText = `Safar-e-Kashmir Live Ride ${activeRide.id}: ${activeRide.pickup.name} → ${activeRide.dropoff.name}${
       activeRide.driverName ? ` (Driver: ${activeRide.driverName} · ${activeRide.plateNumber || ''})` : ''
     }`;
     try {
       if (navigator.share) {
-        await navigator.share({ title: 'KashGo Live Trip', text: shareText, url: shareUrl });
+        await navigator.share({ title: 'Safar-e-Kashmir Live Trip', text: shareText, url: shareUrl });
         setShareToast('Trip details shared');
       } else if (navigator.clipboard) {
         await navigator.clipboard.writeText(`${shareText} — ${shareUrl}`);
@@ -696,7 +721,7 @@ export const PassengerApp: React.FC = () => {
     setSupportSubject('');
     setSupportMessage('');
     setSupportRideId('');
-    setSupportSuccess('Ticket submitted to KashGo Support.');
+    setSupportSuccess('Ticket submitted to Safar-e-Kashmir Support.');
     setTimeout(() => setSupportSuccess(''), 3500);
   };
 
@@ -708,7 +733,7 @@ export const PassengerApp: React.FC = () => {
         <div className="max-w-sm w-full p-6 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-center space-y-4">
           <KashGoLogo size="sm" />
           <p className="text-sm text-slate-600 dark:text-slate-300">
-            Please sign in with Google to book live rides on KashGo.
+            Please sign in to book live rides on Safar-e-Kashmir.
           </p>
           <button
             type="button"
@@ -788,23 +813,79 @@ export const PassengerApp: React.FC = () => {
 
           {/* Logged-in Passenger Identity Bar */}
           {tab === 'home' && (
-            <div className="flex items-center justify-between gap-2 text-xs">
-              <div className="flex items-center gap-2 min-w-0">
-                <Avatar name={passenger.name} size="sm" />
-                <div className="min-w-0">
-                  <div className="font-bold text-slate-900 dark:text-white truncate">
-                    {passenger.name}
-                  </div>
-                  <div className="text-[11px] text-slate-500 truncate">
-                    {passenger.city} · ★ {passenger.rating}
+            <div className="space-y-2.5">
+              <div className="flex items-center justify-between gap-2 text-xs">
+                <div className="flex items-center gap-2 min-w-0">
+                  <Avatar name={passenger.name} size="sm" />
+                  <div className="min-w-0">
+                    <div className="font-bold text-slate-900 dark:text-white truncate">
+                      {passenger.name}
+                    </div>
+                    <div className="text-[11px] text-slate-500 truncate">
+                      {passenger.city} · ★ {passenger.rating}
+                    </div>
                   </div>
                 </div>
+                <span className="text-[11px] font-semibold text-[#16A34A] shrink-0">
+                  {activeRide
+                    ? activeRide.id
+                    : `${state.drivers.filter((d) => d.status === 'Approved' && d.isOnline).length} drivers online`}
+                </span>
               </div>
-              <span className="text-[11px] font-semibold text-[#16A34A] shrink-0">
-                {activeRide
-                  ? activeRide.id
-                  : `${state.drivers.filter((d) => d.status === 'Approved' && d.isOnline).length} drivers online`}
-              </span>
+
+              {!activeRide &&
+                isCloudConnected &&
+                !passenger.phoneVerified &&
+                !firebaseUser?.phoneNumber && (
+                  <div className="p-3 rounded-xl bg-amber-50/90 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 space-y-2">
+                    <div className="flex items-center justify-between gap-2 text-xs">
+                      <span className="font-semibold text-amber-900 dark:text-amber-200">
+                        {lang === 'ur'
+                          ? 'OTP کے ذریعے اپنا موبائل نمبر تصدیق کریں'
+                          : 'Verify your mobile number via SMS OTP'}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setHomeVerifyPhone(
+                            passenger.phone && passenger.phone !== '0300-6200000'
+                              ? passenger.phone
+                              : ''
+                          );
+                          setShowHomePhoneVerify((v) => !v);
+                        }}
+                        className="text-[11px] font-bold text-[#16A34A] hover:underline cursor-pointer shrink-0"
+                      >
+                        {showHomePhoneVerify
+                          ? lang === 'ur'
+                            ? 'بند کریں'
+                            : 'Hide'
+                          : lang === 'ur'
+                          ? 'نمبر تصدیق کریں'
+                          : 'Verify Number'}
+                      </button>
+                    </div>
+                    {showHomePhoneVerify && (
+                      <PhoneOtpVerifier
+                        phone={homeVerifyPhone}
+                        onPhoneChange={setHomeVerifyPhone}
+                        verifiedPhone={passenger.phone}
+                        isVerified={Boolean(passenger.phoneVerified || firebaseUser?.phoneNumber)}
+                        lang={lang}
+                        placeholder="03xx-xxxxxxx"
+                        onVerified={(formatted) => {
+                          updatePassengerProfile(setState, passenger.id, {
+                            name: passenger.name,
+                            phone: formatted,
+                            city: passenger.city,
+                            phoneVerified: true,
+                          });
+                          setShowHomePhoneVerify(false);
+                        }}
+                      />
+                    )}
+                  </div>
+                )}
             </div>
           )}
 
@@ -834,13 +915,25 @@ export const PassengerApp: React.FC = () => {
                 dropoff={activeRide ? activeRide.dropoff : dropoff}
                 focusPlace={focusPlace}
                 highlightedPlace={highlightedSearchPlace}
-                pinMode={pinMode}
+                pinMode={null}
                 drivers={state.drivers.filter((d) => d.city === mapCity)}
                 activeRide={activeRide}
                 places={KASHMIR_PLACES}
                 heightClass={activeRide ? 'h-56' : 'h-72'}
                 onSwitchPinMode={(mode) => setPinMode(mode)}
                 onCancelPinMode={() => setPinMode(null)}
+                onLivePinUpdate={(pinned, target) => {
+                  setCity(pinned.city);
+                  setActiveTown(pinned.town);
+                  if (target === 'pickup') {
+                    setPickup(pinned);
+                    setPickupQuery(pinned.name);
+                  } else {
+                    setDropoff(pinned);
+                    setDropoffQuery(pinned.name);
+                    setDropoffTouched(true);
+                  }
+                }}
                 onConfirmPinnedPlace={(pinned, target) => {
                   setCity(pinned.city);
                   setActiveTown(pinned.town);
@@ -907,6 +1000,32 @@ export const PassengerApp: React.FC = () => {
                   setFocusedField(null);
                 }}
               />
+
+              {pinMode && (
+                <GooglePinPickerModal
+                  mode={pinMode}
+                  city={mapCity}
+                  town={mapTown}
+                  lang={lang}
+                  initialPlace={pinMode === 'pickup' ? pickup : dropoff}
+                  onClose={() => setPinMode(null)}
+                  onConfirm={(pinned, target) => {
+                    setCity(pinned.city);
+                    setActiveTown(pinned.town);
+                    setFocusPlace(pinned);
+                    if (target === 'pickup') {
+                      setPickup(pinned);
+                      setPickupQuery(pinned.name);
+                    } else {
+                      setDropoff(pinned);
+                      setDropoffQuery(pinned.name);
+                      setDropoffTouched(true);
+                    }
+                    setPinMode(null);
+                    setFocusedField(null);
+                  }}
+                />
+              )}
 
               {/* STATE 1: Booking Form */}
               {!activeRide && (
@@ -976,12 +1095,16 @@ export const PassengerApp: React.FC = () => {
                   {serviceType === 'intercity' && (
                     <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
                       {[
+                        { label: 'Hajira → Islamabad', fromId: 'pl-100', toId: 'pk-isb-1' },
+                        { label: 'Rawalakot → Islamabad', fromId: 'pl-23', toId: 'pk-isb-1' },
+                        { label: 'MZD → Islamabad', fromId: 'pl-5', toId: 'pk-isb-1' },
+                        { label: 'Mirpur → Islamabad', fromId: 'pl-11', toId: 'pk-isb-1' },
+                        { label: 'Bagh → Islamabad', fromId: 'pl-20', toId: 'pk-isb-1' },
+                        { label: 'Kotli → Rawalpindi', fromId: 'pl-16', toId: 'pk-rwp-2' },
+                        { label: 'Islamabad → Lahore', fromId: 'pk-isb-1', toId: 'pk-lhr-1' },
                         { label: 'Hajira → Kohala', fromId: 'pl-100', toId: 'pl-3' },
                         { label: 'Hajira → Rawalakot', fromId: 'pl-100', toId: 'pl-23' },
                         { label: 'Hajira → Kotli', fromId: 'pl-100', toId: 'pl-16' },
-                        { label: 'MZD → Kohala', fromId: 'pl-5', toId: 'pl-3' },
-                        { label: 'Mirpur → Dadyal', fromId: 'pl-11', toId: 'pl-12' },
-                        { label: 'Bagh → MZD', fromId: 'pl-20', toId: 'pl-5' },
                       ].map((rt) => (
                         <button
                           key={rt.label}
@@ -1551,11 +1674,12 @@ export const PassengerApp: React.FC = () => {
                     <div className="flex items-center gap-2">
                       <button
                         type="button"
+                        disabled={offeredFare <= minAllowedFare}
                         onClick={() => {
                           const step = suggestedFare >= 1000 ? 100 : 20;
                           setOfferedFare((f) => Math.max(minAllowedFare, f - step));
                         }}
-                        className="w-12 h-12 rounded-xl border border-slate-200 dark:border-slate-700 flex items-center justify-center hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                        className="w-12 h-12 rounded-xl border border-slate-200 dark:border-slate-700 flex items-center justify-center hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
                         aria-label="Decrease fare"
                       >
                         <Minus className="w-4 h-4" />
@@ -1566,28 +1690,59 @@ export const PassengerApp: React.FC = () => {
                         </span>
                         <input
                           type="number"
-                          value={offeredFare}
+                          value={offeredFare || ''}
                           min={minAllowedFare}
                           max={maxAllowedFare}
-                          onChange={(e) => setOfferedFare(Number(e.target.value) || 0)}
-                          className="w-full h-12 pl-9 pr-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-center text-lg font-bold font-mono-nums focus:outline-none focus:ring-2 focus:ring-[#16A34A]"
+                          onChange={(e) => {
+                            const raw = e.target.value;
+                            setOfferedFare(raw === '' ? 0 : Math.round(Number(raw)));
+                          }}
+                          onBlur={() => {
+                            setOfferedFare((f) =>
+                              !Number.isFinite(f) || f < minAllowedFare
+                                ? minAllowedFare
+                                : f > maxAllowedFare
+                                ? maxAllowedFare
+                                : f
+                            );
+                          }}
+                          className={`w-full h-12 pl-9 pr-3 rounded-xl border bg-white dark:bg-slate-950 text-center text-lg font-bold font-mono-nums focus:outline-none focus:ring-2 ${
+                            isFareInvalid
+                              ? 'border-red-500 text-red-600 focus:ring-red-400'
+                              : 'border-slate-200 dark:border-slate-700 focus:ring-[#16A34A]'
+                          }`}
                         />
                       </div>
                       <button
                         type="button"
+                        disabled={offeredFare >= maxAllowedFare}
                         onClick={() => {
                           const step = suggestedFare >= 1000 ? 100 : 20;
                           setOfferedFare((f) => Math.min(maxAllowedFare, f + step));
                         }}
-                        className="w-12 h-12 rounded-xl border border-slate-200 dark:border-slate-700 flex items-center justify-center hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                        className="w-12 h-12 rounded-xl border border-slate-200 dark:border-slate-700 flex items-center justify-center hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
                         aria-label="Increase fare"
                       >
                         <Plus className="w-4 h-4" />
                       </button>
                     </div>
-                    <p className="text-[11px] text-slate-500 text-center font-mono-nums">
-                      Allowed range: {formatPKR(minAllowedFare)} – {formatPKR(maxAllowedFare)}
-                    </p>
+                    {isFareTooLow ? (
+                      <p className="text-[11px] font-semibold text-red-600 dark:text-red-400 text-center font-mono-nums">
+                        {lang === 'ur'
+                          ? `کم از کم کرایہ ${formatPKR(minAllowedFare)} ہے، اس سے کم نہیں لکھ سکتے`
+                          : `Minimum fare is ${formatPKR(minAllowedFare)} — you cannot offer less`}
+                      </p>
+                    ) : isFareTooHigh ? (
+                      <p className="text-[11px] font-semibold text-red-600 dark:text-red-400 text-center font-mono-nums">
+                        {lang === 'ur'
+                          ? `زیادہ سے زیادہ کرایہ ${formatPKR(maxAllowedFare)} ہے`
+                          : `Maximum allowed fare is ${formatPKR(maxAllowedFare)}`}
+                      </p>
+                    ) : (
+                      <p className="text-[11px] text-slate-500 text-center font-mono-nums">
+                        Allowed range: {formatPKR(minAllowedFare)} – {formatPKR(maxAllowedFare)}
+                      </p>
+                    )}
 
                     {/* Promo Code */}
                     <div className="flex items-center gap-2 pt-1">
@@ -1651,18 +1806,90 @@ export const PassengerApp: React.FC = () => {
                     </div>
                   </div>
 
+                  {/* Smart Booking Options: Schedule, Round-Trip, Family Member */}
+                  <div className="p-3 rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 space-y-2.5">
+                    <div className="flex items-center justify-between text-[11px] font-semibold text-slate-500">
+                      <span>{lang === 'ur' ? 'سمارٹ بکنگ آپشنز' : 'Smart Booking Options'}</span>
+                      <span className="text-[#16A34A] font-bold">
+                        {lang === 'ur' ? 'اندازاً آمد: ~4 منٹ' : 'Est. arrival: ~4 min'}
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-3 gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setIsScheduled((v) => !v)}
+                        className={`h-8 rounded-lg border text-[11px] font-semibold cursor-pointer ${
+                          isScheduled
+                            ? 'border-[#16A34A] bg-green-50 dark:bg-green-950/40 text-[#16A34A]'
+                            : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900'
+                        }`}
+                      >
+                        {lang === 'ur' ? 'شیڈول' : 'Schedule'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setIsRoundTrip((v) => !v)}
+                        className={`h-8 rounded-lg border text-[11px] font-semibold cursor-pointer ${
+                          isRoundTrip
+                            ? 'border-[#16A34A] bg-green-50 dark:bg-green-950/40 text-[#16A34A]'
+                            : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900'
+                        }`}
+                      >
+                        {lang === 'ur' ? 'آنا جانا' : 'Round-Trip'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setBookForFamily((v) => !v)}
+                        className={`h-8 rounded-lg border text-[11px] font-semibold cursor-pointer ${
+                          bookForFamily
+                            ? 'border-[#16A34A] bg-green-50 dark:bg-green-950/40 text-[#16A34A]'
+                            : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900'
+                        }`}
+                      >
+                        {lang === 'ur' ? 'فیملی ممبر' : 'For Family'}
+                      </button>
+                    </div>
+                    {isScheduled && (
+                      <input
+                        type="datetime-local"
+                        value={scheduledAt}
+                        onChange={(e) => setScheduledAt(e.target.value)}
+                        className="w-full h-9 px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs"
+                      />
+                    )}
+                    {bookForFamily && (
+                      <div className="grid grid-cols-2 gap-2">
+                        <input
+                          type="text"
+                          value={familyName}
+                          onChange={(e) => setFamilyName(e.target.value)}
+                          placeholder={lang === 'ur' ? 'رشتہ دار کا نام' : 'Passenger Name'}
+                          className="h-9 px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs"
+                        />
+                        <input
+                          type="tel"
+                          value={familyPhone}
+                          onChange={(e) => setFamilyPhone(e.target.value)}
+                          placeholder={lang === 'ur' ? 'فون نمبر' : 'Phone Number'}
+                          className="h-9 px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono-nums"
+                        />
+                      </div>
+                    )}
+                  </div>
+
                   {/* Primary Find Drivers / Intercity / Courier Button */}
                   <button
                     type="button"
+                    disabled={isFareInvalid}
                     onClick={handleRequestRide}
-                    className="w-full min-h-[48px] rounded-xl bg-[#16A34A] hover:bg-green-700 text-white font-bold text-sm shadow-sm transition-colors cursor-pointer"
+                    className="w-full min-h-[48px] rounded-xl bg-[#16A34A] hover:bg-green-700 text-white font-bold text-sm shadow-sm transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
                   >
                     {serviceType === 'courier'
                       ? t('findCouriers', lang)
                       : serviceType === 'intercity'
                       ? t('findIntercity', lang)
                       : t('findDrivers', lang)}{' '}
-                    · {formatPKR(offeredFare)}
+                    · {formatPKR(Math.max(minAllowedFare, offeredFare || 0))}
                   </button>
                 </div>
               )}
@@ -1692,39 +1919,60 @@ export const PassengerApp: React.FC = () => {
                     </p>
 
                     {/* Raise fare */}
-                    <div className="flex items-center gap-2 pt-2">
-                      <input
-                        type="number"
-                        value={raiseFareInput}
-                        onChange={(e) => setRaiseFareInput(e.target.value)}
-                        placeholder={`Raise (>${activeRide.offeredFare})`}
-                        className="flex-1 h-9 px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono-nums"
-                      />
-                      <button
-                        type="button"
-                        onClick={() => {
-                          const next =
-                            Number(raiseFareInput) > activeRide.offeredFare
-                              ? Number(raiseFareInput)
-                              : activeRide.offeredFare + 50;
-                          raiseFareOffer(setState, activeRide.id, next);
-                          setRaiseFareInput('');
-                        }}
-                        className="h-9 px-3 rounded-lg bg-slate-900 dark:bg-white text-white dark:text-slate-900 text-xs font-semibold whitespace-nowrap cursor-pointer"
-                      >
-                        {t('raiseFare', lang)}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          cancelRide(setState, activeRide.id, 'Cancelled while searching', 'passenger', passenger.name);
-                          setActiveRideId(null);
-                        }}
-                        className="h-9 px-3 rounded-lg border border-red-200 dark:border-red-900 text-red-600 text-xs font-semibold cursor-pointer"
-                      >
-                        Cancel
-                      </button>
-                    </div>
+                    {(() => {
+                      const trimmedRaise = raiseFareInput.trim();
+                      const raiseVal = Number(trimmedRaise);
+                      const isRaiseTooLow =
+                        trimmedRaise !== '' &&
+                        (!Number.isFinite(raiseVal) || raiseVal <= activeRide.offeredFare);
+                      return (
+                        <div className="space-y-2 pt-2">
+                          <div className="flex items-center gap-2">
+                            <input
+                              type="number"
+                              min={activeRide.offeredFare + 10}
+                              value={raiseFareInput}
+                              onChange={(e) => setRaiseFareInput(e.target.value)}
+                              placeholder={`Raise (>${activeRide.offeredFare})`}
+                              className={`flex-1 h-9 px-3 rounded-lg border bg-white dark:bg-slate-900 text-xs font-mono-nums ${
+                                isRaiseTooLow
+                                  ? 'border-red-500 text-red-600'
+                                  : 'border-slate-200 dark:border-slate-700'
+                              }`}
+                            />
+                            <button
+                              type="button"
+                              disabled={isRaiseTooLow}
+                              onClick={() => {
+                                const next =
+                                  trimmedRaise !== '' && Number(trimmedRaise) > activeRide.offeredFare
+                                    ? Math.round(Number(trimmedRaise))
+                                    : activeRide.offeredFare + 50;
+                                raiseFareOffer(setState, activeRide.id, next);
+                                setRaiseFareInput('');
+                              }}
+                              className="h-9 px-3.5 rounded-lg bg-slate-900 dark:bg-white text-white dark:text-slate-900 text-xs font-semibold whitespace-nowrap cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                            >
+                              {t('raiseFare', lang)}
+                            </button>
+                          </div>
+                          {isRaiseTooLow && (
+                            <p className="text-[11px] font-semibold text-red-600 dark:text-red-400">
+                              {lang === 'ur'
+                                ? `کرایہ ${formatPKR(activeRide.offeredFare)} سے زیادہ لکھیں`
+                                : `Enter a fare higher than ${formatPKR(activeRide.offeredFare)}`}
+                            </p>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => setShowCancelModal(true)}
+                            className="w-full min-h-[42px] rounded-xl border border-red-300 dark:border-red-900 bg-white dark:bg-slate-900 text-red-600 dark:text-red-400 text-xs font-bold hover:bg-red-50 dark:hover:bg-red-950/30 cursor-pointer"
+                          >
+                            {t('cancelRide', lang)}
+                          </button>
+                        </div>
+                      );
+                    })()}
                   </div>
 
                   {/* Driver Offers List */}
@@ -1738,7 +1986,7 @@ export const PassengerApp: React.FC = () => {
                     {activeRide.offers.filter((o) => o.status === 'pending').length === 0 ? (
                       <div className="p-6 text-center rounded-2xl border border-dashed border-slate-200 dark:border-slate-800 text-xs text-slate-500 space-y-1">
                         <p>
-                          Live request sent to online KashGo drivers in {activeRide.city}. Waiting for offers...
+                          Live request sent to online Safar-e-Kashmir drivers in {activeRide.city}. Waiting for offers...
                         </p>
                         <p className="text-[11px] font-medium text-[#16A34A]">
                           {state.drivers.filter((d) => d.status === 'Approved' && d.isOnline).length} online driver(s) active across AJK
@@ -1880,6 +2128,20 @@ export const PassengerApp: React.FC = () => {
                         </div>
                       </div>
 
+                      {/* Unique 4-digit Ride OTP for Driver Verification */}
+                      {activeRide.rideOtp && ['driver_arriving', 'driver_arrived'].includes(activeRide.status) && (
+                        <div className="p-2.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-900 flex items-center justify-between gap-2">
+                          <span className="text-[11px] font-semibold text-[#0B3B24] dark:text-emerald-200">
+                            {lang === 'ur'
+                              ? 'سفر شروع کرنے کے لیے ڈرائیور کو یہ OTP بتائیں:'
+                              : 'Share OTP with driver to start ride:'}
+                          </span>
+                          <span className="px-2.5 py-1 rounded-lg bg-[#0B3B24] text-white text-sm font-extrabold font-mono-nums tracking-widest">
+                            {activeRide.rideOtp}
+                          </span>
+                        </div>
+                      )}
+
                       {/* Call, Chat, Share, SOS */}
                       <div className="grid grid-cols-4 gap-2">
                         <button
@@ -1910,11 +2172,11 @@ export const PassengerApp: React.FC = () => {
                         </button>
                         <button
                           type="button"
-                          onClick={handleTriggerSOS}
+                          onClick={() => setShowSosModal(true)}
                           className="min-h-[44px] rounded-xl bg-red-600 hover:bg-red-700 text-white flex flex-col items-center justify-center gap-0.5 text-[11px] font-bold shadow-sm cursor-pointer"
                         >
                           <ShieldAlert className="w-4 h-4" />
-                          <span>{t('sos', lang)}</span>
+                          <span>SOS / 15</span>
                         </button>
                       </div>
 
@@ -1979,10 +2241,29 @@ export const PassengerApp: React.FC = () => {
                     </div>
                   </div>
 
+                  <div className="flex flex-wrap justify-center gap-1.5">
+                    {['Polite driver', 'Clean vehicle', 'Safe driving', 'On time'].map((tag) => (
+                      <button
+                        key={tag}
+                        type="button"
+                        onClick={() =>
+                          setRatingComment((prev) => (prev ? `${prev}, ${tag}` : tag))
+                        }
+                        className="px-2.5 py-1 rounded-full border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-[11px] font-medium hover:border-[#16A34A] cursor-pointer"
+                      >
+                        + {tag}
+                      </button>
+                    ))}
+                  </div>
+
                   <textarea
                     value={ratingComment}
                     onChange={(e) => setRatingComment(e.target.value)}
-                    placeholder="Add a comment about your ride (optional)..."
+                    placeholder={
+                      lang === 'ur'
+                        ? 'ڈرائیور کے بارے میں اپنا تبصرہ لکھیں (اختیاری)...'
+                        : 'Add a comment about your driver (optional)...'
+                    }
                     rows={2}
                     className="w-full p-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs"
                   />
@@ -2160,14 +2441,31 @@ export const PassengerApp: React.FC = () => {
                           value={profileName}
                           onChange={(e) => setProfileName(e.target.value)}
                           placeholder="Full Name"
-                          className="w-full h-8 px-2.5 rounded-lg border border-slate-300 dark:border-slate-700 text-xs bg-white dark:bg-slate-950"
+                          className="w-full h-9 px-2.5 rounded-lg border border-slate-300 dark:border-slate-700 text-xs bg-white dark:bg-slate-950"
                         />
-                        <input
-                          type="tel"
-                          value={profilePhone}
-                          onChange={(e) => setProfilePhone(e.target.value)}
+                        <PhoneOtpVerifier
+                          phone={profilePhone}
+                          onPhoneChange={(val) => {
+                            setProfilePhone(val);
+                            setProfilePhoneVerified(false);
+                          }}
+                          verifiedPhone={passenger.phoneVerified ? passenger.phone : firebaseUser?.phoneNumber || undefined}
+                          isVerified={Boolean(
+                            profilePhoneVerified ||
+                              (passenger.phoneVerified && profilePhone === passenger.phone)
+                          )}
+                          lang={lang}
                           placeholder="Phone (03xx-xxxxxxx)"
-                          className="w-full h-8 px-2.5 rounded-lg border border-slate-300 dark:border-slate-700 text-xs font-mono-nums bg-white dark:bg-slate-950"
+                          onVerified={(formatted) => {
+                            setProfilePhone(formatted);
+                            setProfilePhoneVerified(true);
+                            updatePassengerProfile(setState, passenger.id, {
+                              name: profileName || passenger.name,
+                              phone: formatted,
+                              city: profileCity,
+                              phoneVerified: true,
+                            });
+                          }}
                         />
                         <div className="flex items-center gap-1.5">
                           <select
@@ -2184,10 +2482,14 @@ export const PassengerApp: React.FC = () => {
                           <button
                             type="button"
                             onClick={() => {
+                              const phoneUnchangedAndVerified =
+                                Boolean(passenger.phoneVerified || firebaseUser?.phoneNumber) &&
+                                profilePhone.trim() === passenger.phone.trim();
                               updatePassengerProfile(setState, passenger.id, {
                                 name: profileName,
                                 phone: profilePhone,
                                 city: profileCity,
+                                phoneVerified: profilePhoneVerified || phoneUnchangedAndVerified,
                               });
                               setEditingProfile(false);
                             }}
@@ -2201,8 +2503,30 @@ export const PassengerApp: React.FC = () => {
                     ) : (
                       <>
                         <h2 className="text-base font-bold truncate">{passenger.name}</h2>
-                        <p className="text-xs text-slate-500 font-mono-nums">
-                          {passenger.phone || 'Add phone number in Edit'} · {passenger.city}
+                        <p className="text-xs text-slate-500 font-mono-nums flex flex-wrap items-center gap-1.5">
+                          <span>{passenger.phone || 'Add phone number in Edit'} · {passenger.city}</span>
+                          {passenger.phoneVerified || firebaseUser?.phoneNumber ? (
+                            <span className="inline-flex items-center gap-0.5 text-[11px] font-sans font-semibold text-[#16A34A]">
+                              <ShieldCheck className="w-3.5 h-3.5" />
+                              OTP Verified
+                            </span>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setProfileName(passenger.name);
+                                setProfilePhone(
+                                  passenger.phone === '0300-6200000' ? '' : passenger.phone
+                                );
+                                setProfileCity(passenger.city);
+                                setProfilePhoneVerified(false);
+                                setEditingProfile(true);
+                              }}
+                              className="text-[11px] font-sans font-semibold text-amber-600 hover:underline cursor-pointer"
+                            >
+                              Verify OTP →
+                            </button>
+                          )}
                         </p>
                         <p className="text-xs text-amber-500 font-semibold mt-0.5">
                           ★ {passenger.rating} · {passenger.totalRides} rides
@@ -2218,6 +2542,9 @@ export const PassengerApp: React.FC = () => {
                       setProfileName(passenger.name);
                       setProfilePhone(passenger.phone);
                       setProfileCity(passenger.city);
+                      setProfilePhoneVerified(
+                        Boolean(passenger.phoneVerified || firebaseUser?.phoneNumber)
+                      );
                       setEditingProfile(true);
                     }}
                     className="text-xs font-semibold text-[#16A34A] cursor-pointer shrink-0"
@@ -2459,27 +2786,29 @@ export const PassengerApp: React.FC = () => {
 
         {/* Cancel Reason Modal */}
         {showCancelModal && activeRide && (
-          <div className="absolute inset-0 z-40 bg-black/50 flex items-end sm:items-center justify-center p-4">
-            <div className="w-full bg-white dark:bg-slate-900 rounded-2xl p-5 space-y-4 border border-slate-200 dark:border-slate-800">
-              <h4 className="text-base font-bold">Cancel Ride?</h4>
+          <div className="fixed inset-0 z-[1200] bg-black/55 flex items-end sm:items-center justify-center p-4">
+            <div className="w-full max-w-md bg-white dark:bg-slate-900 rounded-2xl p-5 space-y-4 border border-slate-200 dark:border-slate-800 shadow-2xl">
+              <h4 className="text-base font-bold">
+                {lang === 'ur' ? 'سواری منسوخ کریں؟' : 'Cancel Ride?'}
+              </h4>
               <div className="space-y-2">
                 {[
-                  'Driver took too long',
-                  'Changed my plans',
-                  'Driver asked for extra fare',
-                  'Booked by mistake',
-                ].map((reason) => (
+                  { value: 'Driver took too long', ur: 'ڈرائیور زیادہ دیر لگا رہا ہے' },
+                  { value: 'Changed my plans', ur: 'میرا پلان بدل گیا ہے' },
+                  { value: 'Driver asked for extra fare', ur: 'ڈرائیور زیادہ کرایہ مانگ رہا ہے' },
+                  { value: 'Booked by mistake', ur: 'غلطی سے بک ہو گئی' },
+                ].map((opt) => (
                   <label
-                    key={reason}
+                    key={opt.value}
                     className="flex items-center gap-2.5 p-2.5 rounded-xl border border-slate-200 dark:border-slate-800 text-xs cursor-pointer"
                   >
                     <input
                       type="radio"
                       name="cancelReason"
-                      checked={cancelReason === reason}
-                      onChange={() => setCancelReason(reason)}
+                      checked={cancelReason === opt.value}
+                      onChange={() => setCancelReason(opt.value)}
                     />
-                    <span>{reason}</span>
+                    <span>{lang === 'ur' ? opt.ur : opt.value}</span>
                   </label>
                 ))}
               </div>
@@ -2489,7 +2818,7 @@ export const PassengerApp: React.FC = () => {
                   onClick={() => setShowCancelModal(false)}
                   className="min-h-[42px] rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold cursor-pointer"
                 >
-                  Keep Ride
+                  {lang === 'ur' ? 'نہیں، جاری رکھیں' : 'Keep Ride'}
                 </button>
                 <button
                   type="button"
@@ -2498,9 +2827,9 @@ export const PassengerApp: React.FC = () => {
                     setShowCancelModal(false);
                     setActiveRideId(null);
                   }}
-                  className="min-h-[42px] rounded-xl bg-red-600 text-white text-xs font-bold cursor-pointer"
+                  className="min-h-[42px] rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-bold cursor-pointer"
                 >
-                  Confirm Cancel
+                  {lang === 'ur' ? 'منسوخی پکی کریں' : 'Confirm Cancel'}
                 </button>
               </div>
             </div>
@@ -2558,6 +2887,16 @@ export const PassengerApp: React.FC = () => {
             </div>
           </div>
         )}
+        {/* Emergency SOS Modal with direct Police 15 call */}
+        <EmergencySosModal
+          open={showSosModal}
+          ride={activeRide ?? null}
+          lang={lang}
+          role="passenger"
+          onSendAdminAlert={handleTriggerSOS}
+          onShareLocation={handleShareTrip}
+          onClose={() => setShowSosModal(false)}
+        />
       </div>
     </div>
   );
